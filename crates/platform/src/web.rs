@@ -1,7 +1,10 @@
 //! Fetching documents, and new versions of the program.
 use std::ffi::c_void;
+use std::net::SocketAddr;
+use std::sync::mpsc::channel;
+use std::time::Duration;
 use windows::core::*;
-use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::Foundation::{ERROR_TIMEOUT, E_INVALIDARG};
 use windows::Win32::Networking::WinHttp::*;
 
 struct Handle(*mut c_void);
@@ -36,7 +39,7 @@ fn status(code: u32) -> HRESULT {
 }
 
 /// Not more than about `limit` bytes. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         // A length of 0 tells WinHTTP to look for a terminating NUL, which wide does not have.
@@ -59,6 +62,13 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
         // No compression: with it, reading fails on some machines, and the documents are small.
         let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
         let r = Handle::new(WinHttpOpenRequest(c.0, w!("GET"), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        answer(&r, limit, so_far)
+    }
+}
+
+/// Send the request and read what comes back.
+fn answer(r: &Handle, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    unsafe {
         WinHttpSendRequest(r.0, None, None, 0, 0, 0)?;
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
         let (mut code, mut n) = (0u32, 4u32);
@@ -78,6 +88,39 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
             so_far(out.len());
         }
         Ok(out)
+    }
+}
+
+/// Send a request to a program on this machine. Self-signed certificates are accepted, which is safe because only
+/// loopback addresses get here. No answer within `wait` is an error, as WinHTTP does not honour short timeouts.
+pub(crate) fn local(method: &str, to: SocketAddr, secure: bool, path: &str, wait: Duration) -> Result<String> {
+    if !to.ip().is_loopback() {
+        return Err(E_INVALIDARG.into());
+    }
+    let (tx, rx) = channel();
+    let (method, path) = (HSTRING::from(method), HSTRING::from(path));
+    // An abandoned request ends by itself after a few seconds.
+    crate::util::thread("local", move || drop(tx.send(ask(&method, to, secure, &path))));
+    rx.recv_timeout(wait).map_err(|_| Error::from(ERROR_TIMEOUT))?
+}
+fn ask(method: &HSTRING, to: SocketAddr, secure: bool, path: &HSTRING) -> Result<String> {
+    let host = match to {
+        SocketAddr::V4(a) => a.ip().to_string(),
+        SocketAddr::V6(a) => format!("[{}]", a.ip()),
+    };
+    unsafe {
+        let s = Handle::new(WinHttpOpen(w!("Smooth"), WINHTTP_ACCESS_TYPE_NO_PROXY, None, None, 0))?;
+        WinHttpSetTimeouts(s.0, 1000, 1000, 1000, 3000)?;
+        let c = Handle::new(WinHttpConnect(s.0, &HSTRING::from(host), to.port(), 0))?;
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+        let r = Handle::new(WinHttpOpenRequest(c.0, method, path, None, None, std::ptr::null(), flags))?;
+        // A redirect could lead away from this machine.
+        WinHttpSetOption(Some(r.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()))?;
+        if secure {
+            let ignore = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+            WinHttpSetOption(Some(r.0), WINHTTP_OPTION_SECURITY_FLAGS, Some(&ignore.to_ne_bytes()))?;
+        }
+        answer(&r, LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 }
 
