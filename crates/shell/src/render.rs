@@ -196,7 +196,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 "tray-quick" => What::Quick(Quick::Main),
                 "tray-arrow" => {
-                    st.cfg.bar.toggle_tray_arrow();
+                    st.cfg.bar.hide_tray_in(smooth_core::config::HiddenTray::Popup);
                     What::Widget(Island::Tray)
                 }
                 _ => What::Quick(Quick::Tray),

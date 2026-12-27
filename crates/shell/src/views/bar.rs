@@ -254,7 +254,7 @@ pub fn tray_visible(st: &State, ctx: Ctx, pins: usize) -> usize {
     let slots = tray_slots(ctx);
     if pins <= slots {
         pins
-    } else if st.cfg.bar.tray_arrow {
+    } else if st.cfg.bar.tray_popup() {
         slots
     } else {
         slots - 1
@@ -269,7 +269,7 @@ pub fn off_the_bar(st: &State, ctx: Ctx) -> Vec<usize> {
 
 fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     let pins = pinned_tray(st);
-    let arrow = st.cfg.bar.tray_arrow && st.tray.iter().any(|t| t.available());
+    let arrow = st.cfg.bar.tray_popup() && st.tray.iter().any(|t| t.available());
     if pins.is_empty() && !arrow {
         return;
     }

@@ -26,6 +26,10 @@ choice!(
     Align { Middle, Left, Right }
 );
 choice!(
+    /// Where the tray icons that are not on the bar are.
+    HiddenTray { Quick, Popup, Both }
+);
+choice!(
     /// When the bar leaves by itself.
     Hide { Never, Covered, Always }
 );
@@ -226,8 +230,8 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
-    /// Show the other icons in a popup next to the pinned ones instead of in Quick settings.
-    pub tray_arrow: bool,
+    /// Where the other icons are. The popup opens from a button next to the pinned ones.
+    pub hidden_tray: HiddenTray,
 }
 
 /// The islands of a bar, their order, and which are in the left and right sections.
@@ -267,6 +271,10 @@ impl Islands {
                 self.set_align(i, to);
             }
         }
+    }
+    /// Whether both look the same. The sections remember islands that are off, and those do not count.
+    fn same(&self, other: &Islands) -> bool {
+        self.order == other.order && self.order.iter().all(|i| self.align(*i) == other.align(*i))
     }
     fn repair(&mut self, musts: &[(Island, usize)]) {
         let mut seen = std::collections::HashSet::new();
@@ -338,48 +346,79 @@ impl Bar {
     pub fn islands_on(&self, key: &str, main: bool) -> Islands {
         self.of(key, main, |s| s.islands.clone()).unwrap_or_else(|| self.shared())
     }
-    /// Which list of islands a screen uses, so that dragging edits that list.
-    pub fn whose_islands(&self, key: &str, main: bool) -> Scope {
-        if self.screens.get(key).is_some_and(|s| s.islands.is_some()) {
-            Scope::Screen(key.into())
-        } else if !main && self.others.islands.is_some() {
-            Scope::Others
-        } else {
-            Scope::All
-        }
+    /// Whether a choice for `scope` replaces what this screen had of its own.
+    fn covers(scope: &Scope, key: &str, main_key: &str) -> bool {
+        *scope == Scope::All || *scope == Scope::Others && key != main_key
     }
-    /// The overrides of one or more screens. The shared settings have none.
-    pub fn layer(&mut self, scope: &Scope) -> Option<&mut ScreenBar> {
+    /// Set one thing for a scope and forget what no longer differs. Returns the shared value.
+    fn put<T: Copy + PartialEq>(&mut self, v: T, shared: T, scope: &Scope, main_key: &str, own: fn(&mut ScreenBar) -> &mut Option<T>) -> T {
+        let shared = if *scope == Scope::All { v } else { shared };
         match scope {
-            Scope::All => None,
-            Scope::Others => Some(&mut self.others),
-            Scope::Screen(key) => Some(self.screens.entry(key.clone()).or_default()),
+            Scope::All => *own(&mut self.others) = None,
+            Scope::Others => *own(&mut self.others) = Some(v).filter(|v| *v != shared),
+            Scope::Screen(key) => *own(self.screens.entry(key.clone()).or_default()) = Some(v),
         }
+        let rest = own(&mut self.others).unwrap_or(shared);
+        for (key, s) in &mut self.screens {
+            let base = if key == main_key { shared } else { rest };
+            let o = own(s);
+            *o = o.filter(|v| *v != base && !Self::covers(scope, key, main_key));
+        }
+        self.screens.retain(|_, s| *s != ScreenBar::default());
+        shared
     }
-    /// Edit the islands of a scope. The first edit copies the list it was using.
-    pub fn edit_islands(&mut self, scope: &Scope, main: bool, f: impl FnOnce(&mut Islands)) {
-        let mut islands = match scope {
-            Scope::All => self.shared(),
-            Scope::Others => self.islands_on("", false),
-            Scope::Screen(key) => self.islands_on(key, main),
-        };
-        f(&mut islands);
-        match self.layer(scope) {
-            Some(layer) => layer.islands = Some(islands),
-            None => (self.order, self.left, self.right) = (islands.order, islands.left, islands.right),
-        }
+    pub fn set_edge(&mut self, v: Edge, scope: &Scope, main_key: &str) {
+        self.edge = self.put(v, self.edge, scope, main_key, |s| &mut s.edge);
     }
-    /// Hide an island on one screen, all except the main one, or all, including screens with their own list.
-    pub fn hide_island(&mut self, i: Island, scope: &Scope, main_key: &str) {
-        self.edit_islands(scope, matches!(scope, Scope::Screen(k) if k == main_key), |x| x.place(i, None));
-        if matches!(scope, Scope::Screen(_)) {
-            return;
+    pub fn set_hide(&mut self, v: Hide, scope: &Scope, main_key: &str) {
+        self.hide = self.put(v, self.hide, scope, main_key, |s| &mut s.hide);
+    }
+    pub fn set_reach(&mut self, v: f32, scope: &Scope, main_key: &str) {
+        self.reach = self.put(v, self.reach, scope, main_key, |s| &mut s.reach);
+    }
+    /// Show an island there, or take it off the bar.
+    pub fn place_island(&mut self, i: Island, to: Option<Align>, scope: &Scope, main_key: &str) {
+        match scope {
+            Scope::All => {
+                let mut x = self.shared();
+                x.place(i, to);
+                self.set_shared(x);
+                self.others.islands.iter_mut().for_each(|x| x.place(i, to));
+            }
+            Scope::Others => {
+                let mut x = self.islands_on("", false);
+                x.place(i, to);
+                self.others.islands = Some(x);
+            }
+            Scope::Screen(key) => {
+                let mut x = self.islands_on(key, key == main_key);
+                x.place(i, to);
+                self.screens.entry(key.clone()).or_default().islands = Some(x);
+            }
         }
-        if *scope == Scope::All {
-            self.others.islands.iter_mut().for_each(|x| x.place(i, None));
+        for (_, s) in self.screens.iter_mut().filter(|s| Self::covers(scope, s.0, main_key)) {
+            s.islands.iter_mut().for_each(|x| x.place(i, to));
         }
-        for (_, s) in self.screens.iter_mut().filter(|s| *scope == Scope::All || s.0 != main_key) {
-            s.islands.iter_mut().for_each(|x| x.place(i, None));
+        let shared = self.shared();
+        self.others.islands = self.others.islands.take().filter(|x| !x.same(&shared));
+        let rest = self.others.islands.clone().unwrap_or_else(|| shared.clone());
+        for (key, s) in &mut self.screens {
+            s.islands = s.islands.take().filter(|x| !x.same(if key == main_key { &shared } else { &rest }));
+        }
+        self.screens.retain(|_, s| *s != ScreenBar::default());
+    }
+    fn set_shared(&mut self, x: Islands) {
+        (self.order, self.left, self.right) = (x.order, x.left, x.right);
+    }
+    /// Change the arrangement on the screens that share a list with this one.
+    pub fn arrange(&mut self, key: &str, main: bool, f: impl FnOnce(&mut Islands)) {
+        match self.screens.get_mut(key).and_then(|s| s.islands.as_mut()).or(self.others.islands.as_mut().filter(|_| !main)) {
+            Some(own) => f(own),
+            None => {
+                let mut x = self.shared();
+                f(&mut x);
+                self.set_shared(x);
+            }
         }
     }
 
@@ -424,11 +463,14 @@ impl Bar {
             self.order.insert(at, Island::Tray);
         }
     }
-    pub fn toggle_tray_arrow(&mut self) {
-        self.tray_arrow ^= true;
-        if self.tray_arrow {
+    pub fn hide_tray_in(&mut self, place: HiddenTray) {
+        self.hidden_tray = place;
+        if self.tray_popup() {
             self.show_tray();
         }
+    }
+    pub fn tray_popup(&self) -> bool {
+        self.hidden_tray != HiddenTray::Quick
     }
 
     /// What letting go of a dragged tray icon does to the pins.
@@ -585,7 +627,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
-            tray_arrow: false,
+            hidden_tray: HiddenTray::Quick,
         }
     }
 }
@@ -635,6 +677,9 @@ impl Ai {
     }
 }
 impl Config {
+    pub fn set_step_aside(&mut self, v: bool, scope: &Scope, main_key: &str) {
+        self.games.step_aside = self.bar.put(v, self.games.step_aside, scope, main_key, |s| &mut s.step_aside);
+    }
     pub fn step_aside_on(&self, key: &str, main: bool) -> bool {
         self.bar.of(key, main, |s| s.step_aside).unwrap_or(self.games.step_aside)
     }
@@ -683,7 +728,9 @@ impl Config {
             self.general.language = crate::i18n::AUTO.into();
         }
         let middle = self.bar.order.len() / 2;
-        self.bar.edit_islands(&Scope::All, true, |i| i.repair(&[(Island::Pill, middle), (Island::Status, 0), (Island::Apps, usize::MAX)]));
+        let mut shared = self.bar.shared();
+        shared.repair(&[(Island::Pill, middle), (Island::Status, 0), (Island::Apps, usize::MAX)]);
+        self.bar.set_shared(shared);
         for s in self.bar.screens.values_mut().chain([&mut self.bar.others]) {
             // The pill and the clock are optional on individual screens.
             s.islands.iter_mut().for_each(|i| i.repair(&[(Island::Apps, usize::MAX)]));
@@ -762,7 +809,7 @@ mod tests {
     fn an_island_is_in_one_section_only() {
         let mut c = Config::parse("[bar]\nleft = ['disk', 'disk', 'tray']\nright = ['tray', 'status']");
         assert_eq!((c.bar.left.clone(), c.bar.right.clone()), (vec![Island::Disk, Island::Tray], vec![Island::Status]));
-        c.bar.edit_islands(&Scope::All, true, |i| {
+        c.bar.arrange("", true, |i| {
             i.set_align(Island::Tray, Align::Right);
             assert_eq!((i.align(Island::Tray), i.align(Island::Pill)), (Align::Right, Align::Middle));
             i.place(Island::Github, Some(Align::Left));
@@ -780,31 +827,33 @@ mod tests {
         assert_eq!((c.bar.edge_on("desk", true), c.bar.edge_on("tv", false)), (Edge::Top, Edge::Bottom));
         assert_eq!((c.bar.hide_on("desk", true), c.bar.hide_on("tv", false)), (Hide::Never, Hide::Always));
         assert_eq!((c.bar.reach_on("desk", true), c.bar.reach_on("tv", false)), (Bar::REACH_MAX, 20.0));
-        // The first edit creates a separate list, so later shared changes do not affect it.
-        assert_eq!(c.bar.whose_islands("tv", false), Scope::All);
-        c.bar.edit_islands(&Scope::Others, false, |i| i.order = vec![Island::Status]);
-        c.bar.edit_islands(&Scope::All, true, |i| i.place(Island::Github, Some(Align::Left)));
+        c.bar.others.islands = Some(Islands { order: vec![Island::Status], ..Default::default() });
+        c.bar.arrange("desk", true, |i| i.place(Island::Github, Some(Align::Left)));
         c.repair();
         assert_eq!(c.bar.islands_on("tv", false).order, [Island::Status, Island::Apps], "apps are always kept");
         assert!(c.bar.islands_on("desk", true).order.contains(&Island::Github));
-        assert_eq!((c.bar.whose_islands("tv", false), c.bar.whose_islands("desk", true)), (Scope::Others, Scope::All));
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 
     #[test]
-    fn hiding_an_island_reaches_as_far_as_asked() {
-        let start = || {
-            let mut c = Config::default();
-            c.bar.edit_islands(&Scope::Screen("tv".into()), false, |_| {});
-            c.bar.edit_islands(&Scope::Screen("desk".into()), true, |_| {});
-            c
-        };
-        let shows = |c: &Config| [("desk", true), ("tv", false), ("new", false)].map(|(k, main)| c.bar.islands_on(k, main).order.contains(&Island::Cpu));
-        for (scope, left) in [(Scope::Screen("tv".into()), [true, false, true]), (Scope::Others, [true, false, false]), (Scope::All, [false; 3])] {
-            let mut c = start();
-            c.bar.hide_island(Island::Cpu, &scope, "desk");
-            assert_eq!(shows(&c), left, "{scope:?}");
+    fn a_choice_reaches_exactly_the_screens_it_was_made_for() {
+        let edges = |b: &Bar| ["desk", "tv", "new"].map(|k| b.edge_on(k, k == "desk") == Edge::Top);
+        let cpu = |b: &Bar| ["desk", "tv", "new"].map(|k| b.islands_on(k, k == "desk").order.contains(&Island::Cpu));
+        let (tv, desk) = (Scope::Screen("tv".into()), Scope::Screen("desk".into()));
+        let mut b = Bar::default();
+        for (scope, want) in [(&tv, [false, true, false]), (&desk, [true, true, false]), (&Scope::Others, [true; 3])] {
+            b.set_edge(Edge::Top, scope, "desk");
+            b.place_island(Island::Cpu, None, scope, "desk");
+            assert_eq!((edges(&b), cpu(&b)), (want, want.map(|x| !x)), "{scope:?}");
         }
+        b.place_island(Island::Cpu, Some(Align::Right), &tv, "desk");
+        b.set_edge(Edge::Bottom, &tv, "desk");
+        assert_eq!((edges(&b), cpu(&b)), ([true, false, true], [false, true, false]));
+        // For all screens means all of them, and nothing is left that differs.
+        b.set_edge(Edge::Bottom, &Scope::All, "desk");
+        b.place_island(Island::Cpu, None, &Scope::All, "desk");
+        assert_eq!((edges(&b), cpu(&b)), ([false; 3], [false; 3]));
+        assert!(b.screens.is_empty() && b.others == ScreenBar::default(), "{b:?}");
     }
 
     #[test]
@@ -874,16 +923,15 @@ mod tests {
         assert_eq!(c.bar.tray_pins, ["b", "a"]);
     }
     #[test]
-    fn enabling_the_popup_adds_the_tray_island() {
+    fn choosing_the_popup_adds_the_tray_island() {
         let mut c = Config::default();
-        assert!(!c.bar.tray_arrow && !c.bar.order.contains(&Island::Tray));
-        c.bar.toggle_tray_arrow();
-        assert!(c.bar.order.windows(2).any(|pair| pair == [Island::Tray, Island::Status]));
-        let was = c.bar.order.clone();
-        c.bar.toggle_tray_arrow();
-        c.bar.toggle_tray_arrow();
-        assert_eq!(c.bar.order, was);
-        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        assert!(!c.bar.tray_popup() && !c.bar.order.contains(&Island::Tray));
+        for place in [HiddenTray::Popup, HiddenTray::Both] {
+            c.bar.hide_tray_in(place);
+            assert!(c.bar.tray_popup() && c.bar.order.windows(2).any(|pair| pair == [Island::Tray, Island::Status]));
+            assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        }
     }
     #[test]
     fn languages_round_trip() {

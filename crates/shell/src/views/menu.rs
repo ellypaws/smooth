@@ -114,12 +114,12 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Island(island) => {
             let island = *island;
-            let main_key = st.displays.iter().find(|m| m.primary).map_or(String::new(), |m| m.key.clone());
+            let main_key = st.main_key();
             let mut v: Vec<_> = hiding(st, monitor, island)
                 .into_iter()
                 .map(|(label, scope)| {
                     let main_key = main_key.clone();
-                    i(g::HIDE, label, Act::Set(std::rc::Rc::new(move |c| c.bar.hide_island(island, &scope, &main_key))))
+                    i(g::HIDE, label, Act::Set(std::rc::Rc::new(move |c| c.bar.place_island(island, None, &scope, &main_key))))
                 })
                 .collect();
             if v.len() > 1 {

@@ -1230,8 +1230,11 @@ impl App {
         self.dirty = topic::ALL;
     }
     pub fn wallpaper(&self) {
-        let v = self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
-        jobs::wallpaper(&self.link, v, self.wallpaper_glass());
+        let glass = self.wallpaper_glass();
+        // The accent colour needs the main screen only.
+        let n = if glass || self.st.has_island(Island::Wallpaper) { self.screens.len() } else { 1 };
+        let v = self.screens.iter().take(n).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
+        jobs::wallpaper(&self.link, v, glass);
     }
 
     fn build(&mut self) -> Result<()> {
@@ -1560,7 +1563,7 @@ impl App {
             let side = Side::of(Scene {
                 away,
                 revealed: self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu,
+                used: panel == Some(false) && !shot || panel.is_none() && menu || !full && self.setting_up(&s.m),
                 middle: panel == Some(true) || self.shown.kept.as_ref().is_some_and(|p| p.monitor == id) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: s.island(Island::Pill).is_some() && (pointed || shot || self.news(full)),
             });
@@ -1572,6 +1575,14 @@ impl App {
             if pointed {
                 self.after(Tick::Look, 400);
             }
+        }
+    }
+    /// Whether the open settings change the bar of this screen. A hidden bar comes out, so that the change can be seen.
+    fn setting_up(&self, m: &util::Monitor) -> bool {
+        match self.shown.settings().map(|p| &p.what) {
+            Some(What::Settings(Page::Bar)) => true,
+            Some(What::Settings(Page::Screens)) => self.st.selected_screen(m),
+            _ => false,
         }
     }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
@@ -2255,6 +2266,9 @@ impl App {
             for s in &mut self.screens {
                 s.mask(&self.st);
             }
+        }
+        if self.st.has_island(Island::Wallpaper) && self.st.desktops.len() < self.screens.len() {
+            self.wallpaper();
         }
         self.dirty = topic::ALL;
     }

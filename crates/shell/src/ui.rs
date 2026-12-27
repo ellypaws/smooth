@@ -40,6 +40,7 @@ pub mod g {
     pub const LEFT: char = '\u{E76B}';
     pub const DOWN: char = '\u{E70D}';
     pub const UP: char = '\u{E70E}';
+    pub const UNDO: char = '\u{E7A7}';
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FILE: char = '\u{E8A5}';

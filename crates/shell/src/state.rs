@@ -568,7 +568,7 @@ impl State {
             monitor: 0,
             main: 0,
             displays: vec![],
-            scope: Scope::Others,
+            scope: Scope::All,
             claude_ready: false,
             autostart: false,
         }
@@ -638,6 +638,18 @@ impl State {
     pub fn islands_on(&self, monitor: isize) -> Islands {
         let (key, main) = self.display(monitor);
         self.bar_shown().islands_on(key, main)
+    }
+    /// Is this one of the screens selected on the Screens page?
+    pub fn selected_screen(&self, m: &os::util::Monitor) -> bool {
+        match &self.scope {
+            Scope::All => true,
+            Scope::Others => !m.primary,
+            Scope::Screen(key) => *key == m.key,
+        }
+    }
+    /// The settings key of the main screen.
+    pub fn main_key(&self) -> String {
+        self.displays.iter().find(|m| m.primary).map_or(String::new(), |m| m.key.clone())
     }
     /// Is this island on any bar?
     pub fn has_island(&self, i: Island) -> bool {

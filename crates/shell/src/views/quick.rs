@@ -15,9 +15,9 @@ fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
 }
 
-/// The icons listed in Quick settings: none if they have their own popup.
+/// The icons listed in Quick settings: none if they are only in the popup.
 fn listed(st: &State) -> Vec<usize> {
-    if st.cfg.bar.tray_arrow {
+    if st.cfg.bar.hidden_tray == smooth_core::config::HiddenTray::Popup {
         vec![]
     } else {
         tray(st)

@@ -639,10 +639,8 @@ impl App {
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::Reach(scope) => {
                 let reach = (Bar::REACH_MIN + (Bar::REACH_MAX - Bar::REACH_MIN) * v).round();
-                self.set(|c| match c.bar.layer(scope) {
-                    Some(layer) => layer.reach = Some(reach),
-                    None => c.bar.reach = reach,
-                })
+                let key = self.st.main_key();
+                self.set(|c| c.bar.set_reach(reach, scope, &key))
             }
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
@@ -701,9 +699,8 @@ impl App {
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
         order.insert(at, i);
         if moved || order != bar.order {
-            let whose = self.st.cfg.bar.whose_islands(&key, main);
             self.set(|c| {
-                c.bar.edit_islands(&whose, main, |x| {
+                c.bar.arrange(&key, main, |x| {
                     x.order = order;
                     if moved {
                         x.set_align(i, to);
@@ -1173,7 +1170,7 @@ impl App {
                 }
             }
             Key::Tray => {
-                let what = if self.st.cfg.bar.tray_arrow { What::Widget(Island::Tray) } else { What::Quick(Quick::Main) };
+                let what = if self.st.cfg.bar.tray_popup() { What::Widget(Island::Tray) } else { What::Quick(Quick::Main) };
                 self.open(what, Some(self.here()), None);
                 // The icons only have places once their panel has been painted.
                 self.focus_tray = true;

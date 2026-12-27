@@ -106,6 +106,7 @@ mod tests {
     use super::*;
     use crate::state::{Quick, What};
     use smooth_compose::Gfx;
+    use smooth_core::config::HiddenTray;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         (Ctx { edge: Default::default(), apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
@@ -150,7 +151,7 @@ mod tests {
             icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
             st.tray.push(icon);
         }
-        st.cfg.bar.toggle_tray_arrow();
+        st.cfg.bar.hide_tray_in(HiddenTray::Popup);
         let width = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).iter().find(|i| i.0 == Island::Tray).map_or(0.0, |i| i.1.w);
         assert!(width(&st, &mut ctx) > 0.0, "the island shows without any pins");
         assert_eq!(bar::off_the_bar(&st, ctx).len(), 30);
@@ -162,12 +163,12 @@ mod tests {
             st.cfg.bar.toggle_tray_pin(&format!("app:chat:{i}"));
         }
         assert_eq!(bar::off_the_bar(&st, ctx).len() + bar::tray_slots(ctx), 30);
-        assert!(
-            crate::views::size(&st, &sh, ctx, &What::Quick(Quick::Main)).1 < {
-                st.cfg.bar.toggle_tray_arrow();
-                crate::views::size(&st, &sh, ctx, &What::Quick(Quick::Main)).1
-            }
-        );
+        let mut quick = |place| {
+            st.cfg.bar.hide_tray_in(place);
+            crate::views::size(&st, &sh, ctx, &What::Quick(Quick::Main)).1
+        };
+        let (popup, both, only) = (quick(HiddenTray::Popup), quick(HiddenTray::Both), quick(HiddenTray::Quick));
+        assert!(popup < both && both == only);
         st.tray.clear();
         assert_eq!(width(&st, &mut ctx), 0.0);
     }
