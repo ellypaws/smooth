@@ -1,5 +1,7 @@
-//! Volume, outputs, per-app volume, and the live levels behind the music animation.
+//! Volume, outputs, per-app volume, and the live levels behind the music animation. While SteelSeries Sonar is in stream
+//! mode, the main volume is its monitoring master.
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
+use crate::sonar::Sonar;
 use crate::util::{process_path, take};
 use crate::Post;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -220,6 +222,11 @@ impl Ears {
     }
 }
 
+/// Change the volume by hundredths, rounded to a whole one.
+fn stepped(now: f32, by: i32) -> f32 {
+    ((now * 100.0).round() + by as f32) / 100.0
+}
+
 /// Runs until the sender is dropped.
 pub fn start(post: Post<Sound>) -> Sender<Cmd> {
     let (tx, rx) = channel();
@@ -236,6 +243,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
         let mut last = Sound::default();
         let mut watch = false;
+        let mut sonar = Sonar::default();
         let mut next = Cmd::Refresh;
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
@@ -253,15 +261,35 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
             }
+            // Read every time, because SteelSeries GG does not report changes to the mode or volume.
+            // Only when a Sonar device is the output. Any other output uses the Windows volume.
+            let list = devices(&e).unwrap_or_default();
+            let mixed = list.iter().any(|d| d.id == id && smooth_core::sonar::plays_through(&d.name));
+            let mut master = if mixed { sonar.master() } else { None };
+            let mut taken = false;
+            if let Some((volume, muted)) = master {
+                let to = |x: f32| Some((x.clamp(0.0, 1.0), x <= 0.001));
+                let wanted = match &next {
+                    Cmd::Volume(x) => to(*x),
+                    Cmd::Step(n) => to(stepped(volume, *n)),
+                    Cmd::ToggleMute => Some((volume, !muted)),
+                    _ => None,
+                };
+                if let Some(wanted) = wanted {
+                    taken = sonar.set((volume, muted), wanted);
+                    master = taken.then_some(wanted);
+                }
+            }
             if let Some((d, v, _)) = &open {
-                match &next {
+                // Fall back to Windows if Sonar did not accept the change.
+                match if taken { &Cmd::Refresh } else { &next } {
                     Cmd::Volume(x) => {
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
                         let _ = v.SetMute(*x <= 0.001, std::ptr::null());
                     }
                     Cmd::Step(n) => {
                         let now = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
-                        let x = ((now * 100.0).round() + *n as f32) / 100.0;
+                        let x = stepped(now, *n);
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
                         let _ = v.SetMute(x <= 0.001, std::ptr::null());
                     }
@@ -295,13 +323,16 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            let mut now = Sound { device: id, devices: list, ..Default::default() };
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
                     now.sessions = sessions(d);
                 }
+            }
+            if let Some(m) = master {
+                (now.volume, now.muted) = m;
             }
             if now != last {
                 last = now.clone();
