@@ -601,7 +601,7 @@ impl App {
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
                     let ours = self.screens.iter().any(|s| s.input == p.holder);
-                    if ours && wins::foreground() == p.holder && self.shown.panel.is_none() && wins::exists(p.before) {
+                    if ours && wins::foreground() == p.holder && self.shown.free() && wins::exists(p.before) {
                         wins::activate(p.before);
                     }
                 }
@@ -1273,6 +1273,7 @@ impl App {
         self.start_over();
     }
     pub fn start_over(&mut self) {
+        let settings = self.shown.settings().cloned();
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
@@ -1292,6 +1293,14 @@ impl App {
                 tray::stop();
                 taskbar::give_back(Duration::ZERO);
             }
+        }
+        // Keep the settings open when the screens change.
+        if let (Some(mut p), Some(first)) = (settings, self.screens.first().map(|s| s.m.id)) {
+            if self.screen(p.monitor).is_none() {
+                p.monitor = first;
+            }
+            self.shown.open(p);
+            self.dirty |= topic::VIEW;
         }
         self.wallpaper();
         self.look_around();
@@ -1482,8 +1491,11 @@ impl App {
             }
             self.game = game;
             if let Some(id) = game {
+                if self.shown.kept.as_ref().is_some_and(|p| p.monitor == id) {
+                    self.shown.kept = None;
+                }
                 if self.shown.panel.as_ref().is_some_and(|p| p.monitor == id) {
-                    self.close(false);
+                    self.close_all(false);
                 }
                 self.take_keys();
                 if let Some(s) = self.screen(id) {
@@ -1497,7 +1509,7 @@ impl App {
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
             let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
-            let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
+            let busy = !self.shown.free() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
             if !near && !busy {
                 self.revealed = None;
             } else {
@@ -1506,8 +1518,8 @@ impl App {
         }
         self.covered = covered;
         // The settings stay open next to other windows, but not on top of a video.
-        if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && front_screen == Some(p.monitor)) {
-            self.close(false);
+        if self.shown.settings().is_some_and(|p| front_screen == Some(p.monitor)) && self.shown.kept.take().is_none() {
+            self.close_all(false);
         }
         self.aside();
     }
@@ -1536,7 +1548,7 @@ impl App {
                 away,
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
-                middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
+                middle: panel == Some(true) || self.shown.kept.as_ref().is_some_and(|p| p.monitor == id) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: s.island(Island::Pill).is_some() && (pointed || shot || self.news(full)),
             });
             if s.side != side {
@@ -1640,8 +1652,9 @@ impl App {
         self.cancel(Tick::Unhover);
         // A screen that has just lost its bar cannot show anything.
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).unwrap_or_else(|| match &self.shown.panel {
-            Some(p) => p.monitor,
-            None => self.here(),
+            // Settings may still be open on another screen.
+            Some(p) if !self.shown.free() || matches!(what, What::Settings(_)) => p.monitor,
+            _ => self.here(),
         });
         let island = match &what {
             What::Widget(i) => *i,
@@ -1668,7 +1681,8 @@ impl App {
         }
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
-        self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.or_else(|| Some(self.screen(monitor)?.middle_of_bar())).unwrap_or_default() });
+        let from = from.or_else(|| Some(self.screen(monitor)?.middle_of_bar())).unwrap_or_default();
+        self.shown.open(Panel { what: what.clone(), monitor, from });
         self.passing = None;
         self.shown.tip = None;
         self.st.monitor = monitor;
@@ -1701,7 +1715,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
-        self.shown.panel = Some(Panel { what, monitor, from });
+        self.shown.open(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
         self.dirty |= topic::VIEW;
@@ -1762,12 +1776,22 @@ impl App {
             _ => {}
         }
     }
-    /// Close what is open. `back`: return the keyboard to whoever had it.
+    /// Close the open panel, but keep the settings. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        if self.shown.free() {
+            self.clear_tray_menu();
+            self.close_menu();
+            self.shown.tip = None;
+        } else {
+            self.close_all(back);
+        }
+    }
+    /// Close the open panel, including the settings.
+    pub fn close_all(&mut self, back: bool) {
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
-        let Some(p) = self.shown.panel.take() else { return };
+        let Some(p) = self.shown.shut() else { return };
         if p.what == What::Switcher {
             self.clear_switch();
         }
