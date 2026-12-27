@@ -364,6 +364,7 @@ Shows public contributions of this user = Zobrazuje veřejnou aktivitu tohoto u�
 User name = Uživatelské jméno
 Connected: limits update while you use it = Připojeno: limity se aktualizují při používání
 Reads your limits from Claude Code, never your account = Čte limity z Claude Code, nikdy z tvého účtu
+Already provided by T3 Code = Tyto limity už zná T3 Code
 Claude Code also tells when limits start over = Claude Code také oznámí, kdy limity začínají znovu
 Nothing is read = Nic se nečte
 What stays here = Co zůstává tady

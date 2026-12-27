@@ -364,6 +364,7 @@ Shows public contributions of this user = Ennek a felhasználónak a nyilvános 
 User name = Felhasználónév
 Connected: limits update while you use it = Csatlakozva: a korlátok használat közben frissülnek
 Reads your limits from Claude Code, never your account = A korlátokat a Claude Code-ból olvassa, a fiókodat soha
+Already provided by T3 Code = A T3 Code már ismeri ezeket a kereteket
 Claude Code also tells when limits start over = Azt is megmondja, mikor indulnak újra
 Nothing is read = Semmit sem olvas
 What stays here = Mi marad itt

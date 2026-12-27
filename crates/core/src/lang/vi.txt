@@ -367,6 +367,7 @@ Shows public contributions of this user = Hiển thị đóng góp công khai c�
 User name = Tên người dùng
 Connected: limits update while you use it = Đã kết nối: giới hạn được cập nhật khi bạn sử dụng
 Reads your limits from Claude Code, never your account = Đọc giới hạn từ Claude Code, không bao giờ đọc tài khoản của bạn
+Already provided by T3 Code = T3 Code đã biết các giới hạn này
 Claude Code also tells when limits start over = Cũng cho biết khi nào giới hạn bắt đầu lại
 Nothing is read = Không đọc gì cả
 What stays here = Những gì ở lại trên máy

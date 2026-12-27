@@ -366,6 +366,7 @@ Shows public contributions of this user = 顯示這位使用者的公開貢獻
 User name = 使用者名稱
 Connected: limits update while you use it = 已連線：使用時會更新額度
 Reads your limits from Claude Code, never your account = 從 Claude Code 讀取額度，絕不讀取你的帳號
+Already provided by T3 Code = T3 Code 已掌握這些限額
 Claude Code also tells when limits start over = Claude Code 也會告知額度何時重設
 Nothing is read = 不讀取任何內容
 What stays here = 保留在這台電腦上的資料
