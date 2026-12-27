@@ -124,12 +124,7 @@ pub fn uninstall() -> Done {
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
-    if claude_undo().is_ok() {
-        // Both were only there to give the status line back.
-        for f in [earlier_line(), before_us(&claude_settings())] {
-            let _ = std::fs::remove_file(f);
-        }
-    }
+    let _ = claude_undo();
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
@@ -240,16 +235,27 @@ pub fn claude_setup() -> Result<(), String> {
 pub fn claude_undo() -> Result<(), String> {
     let _ = std::fs::remove_file(crate::jobs::claude_file());
     let mut m = read_settings()?;
-    if !line_of(&m).is_some_and(|c| c.contains(FLAG)) {
-        return Ok(());
+    let copy = before_us(&claude_settings());
+    if line_of(&m).is_some_and(|c| c.contains(FLAG)) {
+        let kept = std::fs::read_to_string(&copy).ok().and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok());
+        give_back(&mut m, std::fs::read_to_string(earlier_line()).ok(), kept);
+        write_settings(m)?;
     }
-    match std::fs::read_to_string(earlier_line()) {
-        Ok(c) => m["statusLine"]["command"] = c.into(),
-        Err(_) => {
+    // Both were only there to give the status line back.
+    for f in [earlier_line(), copy] {
+        let _ = std::fs::remove_file(f);
+    }
+    Ok(())
+}
+/// Restore the saved command, or the one from the settings backup. Remove the status line if there is neither.
+fn give_back(m: &mut serde_json::Map<String, serde_json::Value>, earlier: Option<String>, copy: Option<serde_json::Map<String, serde_json::Value>>) {
+    let theirs = |c: &String| !c.trim().is_empty() && !c.contains(FLAG);
+    match earlier.filter(theirs).or_else(|| copy.and_then(|c| line_of(&c).map(String::from)).filter(theirs)) {
+        Some(c) => m["statusLine"]["command"] = c.into(),
+        None => {
             m.shift_remove("statusLine");
         }
     }
-    write_settings(m)
 }
 
 /// Windows would look in its own folder first and find the `bash` of its Linux subsystem there.
@@ -297,7 +303,23 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::copy;
+    use super::{copy, give_back, line_of};
+    #[test]
+    fn the_status_line_goes_back_to_its_owner() {
+        let settings = |line: &str| serde_json::from_str::<serde_json::Map<_, _>>(&format!(r#"{{"model":"x","statusLine":{{"type":"command","padding":1,"command":"{line}"}}}}"#)).unwrap();
+        let ours = "C:/smooth.exe --claude-statusline";
+        let after = |earlier: Option<&str>, copy: Option<&str>| {
+            let mut m = settings(ours);
+            give_back(&mut m, earlier.map(String::from), copy.map(settings));
+            assert_eq!(m["model"], "x");
+            m
+        };
+        assert_eq!(after(Some("bash mine.sh"), Some("bash old.sh")), settings("bash mine.sh"));
+        assert_eq!(after(None, Some("bash old.sh")), settings("bash old.sh"));
+        assert_eq!(after(Some(ours), Some("bash old.sh")), settings("bash old.sh"), "our own command is never restored");
+        assert_eq!(line_of(&after(None, Some(ours))), None);
+        assert_eq!(line_of(&after(None, None)), None);
+    }
     use std::path::Path;
 
     #[test]
