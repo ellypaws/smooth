@@ -234,6 +234,8 @@ pub enum Act {
     Copy(String),
     Town(Town),
     Set(Change),
+    /// Show or fold the other ways to hide an island in its menu.
+    MoreHiding,
     /// Show the settings of these screens.
     Scope(Scope),
     Autostart(bool),
@@ -421,6 +423,8 @@ pub struct State {
     pub tray_pointed: Option<String>,
     pub tray_focused: Option<String>,
     pub tray_drag: Option<TrayDrag>,
+    /// The open menu shows every way to hide its island.
+    pub more_hiding: bool,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -533,6 +537,7 @@ impl State {
             tray_pointed: None,
             tray_focused: None,
             tray_drag: None,
+            more_hiding: false,
             weather: None,
             towns: vec![],
             events: vec![],
