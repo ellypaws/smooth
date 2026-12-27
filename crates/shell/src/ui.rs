@@ -3,6 +3,7 @@
 use crate::state::*;
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
+use smooth_core::config::Edge;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
@@ -186,6 +187,8 @@ pub struct Ctx {
     /// How many app buttons fit in the bar.
     pub apps: usize,
     pub monitor: isize,
+    /// The screen edge the bar is on.
+    pub edge: Edge,
     pub w: f32,
     pub h: f32,
 }

@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, Island, Islands, Scope};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -59,6 +59,8 @@ pub enum Quick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
+    /// The menu of the bar, opened on an island.
+    Island(Island),
     App(String),
     StartApp(String),
     /// Asks first: many uninstallers do not.
@@ -127,7 +129,7 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
-    Reach,
+    Reach(Scope),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +228,8 @@ pub enum Act {
     Copy(String),
     Town(Town),
     Set(Change),
+    /// Show the settings of these screens.
+    Scope(Scope),
     Autostart(bool),
     Claude(Claude),
     /// Ask for a new version now.
@@ -436,6 +440,8 @@ pub struct State {
     pub main: isize,
     /// All connected displays, including those without a bar.
     pub displays: Vec<os::util::Monitor>,
+    /// The screens selected on the Screens page.
+    pub scope: Scope,
     pub claude_ready: bool,
     pub autostart: bool,
 }
@@ -517,6 +523,7 @@ impl State {
             monitor: 0,
             main: 0,
             displays: vec![],
+            scope: Scope::Others,
             claude_ready: false,
             autostart: false,
         }
@@ -577,6 +584,20 @@ impl State {
     pub fn visible_screens(&self) -> Vec<usize> {
         let keys: Vec<_> = self.displays.iter().map(|m| m.key.as_str()).collect();
         self.cfg.bar.visible_screens(&keys)
+    }
+
+    /// The settings key of a screen, and whether it is the main one.
+    pub fn display(&self, monitor: isize) -> (&str, bool) {
+        self.displays.iter().find(|m| m.id == monitor).map_or(("", true), |m| (&m.key, m.primary))
+    }
+    pub fn islands_on(&self, monitor: isize) -> Islands {
+        let (key, main) = self.display(monitor);
+        self.cfg.bar.islands_on(key, main)
+    }
+    /// Is this island on any bar?
+    pub fn has_island(&self, i: Island) -> bool {
+        let bar = &self.cfg.bar;
+        self.displays.is_empty() && bar.order.contains(&i) || self.visible_screens().iter().any(|n| bar.islands_on(&self.displays[*n].key, self.displays[*n].primary).order.contains(&i))
     }
 
     /// Whether the bar of a screen leaves out what is on the others.

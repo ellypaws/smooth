@@ -195,6 +195,8 @@ pub struct Bar {
     pub all_screens: bool,
     /// Overrides keyed by the display interface, so rearranging screens keeps their settings.
     pub screens: BTreeMap<String, ScreenBar>,
+    /// Overrides for all screens except the main one.
+    pub others: ScreenBar,
     /// Only with more than one bar.
     pub apps_on: AppsOn,
     /// Open panels beside the bar without moving its islands.
@@ -219,16 +221,16 @@ pub struct Bar {
     pub tray_pins: Vec<String>,
 }
 
-/// Missing values follow the shared settings, including subsequent changes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The islands of a bar, their order, and which are in the left and right sections.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct ScreenBar {
-    pub disabled: bool,
-    pub hide: Option<Hide>,
-    pub step_aside: Option<bool>,
+pub struct Islands {
+    pub order: Vec<Island>,
+    pub left: Vec<Island>,
+    pub right: Vec<Island>,
 }
 
-impl Bar {
+impl Islands {
     pub fn align(&self, i: Island) -> Align {
         match i {
             _ if self.left.contains(&i) => Align::Left,
@@ -257,8 +259,107 @@ impl Bar {
             }
         }
     }
-    pub fn hide_on(&self, key: &str) -> Hide {
-        self.screens.get(key).and_then(|s| s.hide).unwrap_or(self.hide)
+    fn repair(&mut self, musts: &[(Island, usize)]) {
+        let mut seen = std::collections::HashSet::new();
+        self.order.retain(|i| seen.insert(*i));
+        seen.clear();
+        self.left.retain(|i| seen.insert(*i));
+        self.right.retain(|i| seen.insert(*i));
+        for (must, at) in musts {
+            if !self.order.contains(must) {
+                self.order.insert((*at).min(self.order.len()), *must);
+            }
+        }
+    }
+}
+
+/// Which screens a setting applies to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    /// The shared settings, used where nothing overrides them.
+    #[default]
+    All,
+    /// All screens except the main one.
+    Others,
+    /// One screen, by its key.
+    Screen(String),
+}
+
+/// Missing values follow the shared settings, including subsequent changes. A screen that is not the main one
+/// follows those of the others first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenBar {
+    pub disabled: bool,
+    pub edge: Option<Edge>,
+    pub reach: Option<f32>,
+    pub islands: Option<Islands>,
+    pub hide: Option<Hide>,
+    pub step_aside: Option<bool>,
+}
+
+impl Bar {
+    fn of<T>(&self, key: &str, main: bool, get: impl Fn(&ScreenBar) -> Option<T>) -> Option<T> {
+        self.screens.get(key).and_then(&get).or_else(|| if main { None } else { get(&self.others) })
+    }
+    pub fn hide_on(&self, key: &str, main: bool) -> Hide {
+        self.of(key, main, |s| s.hide).unwrap_or(self.hide)
+    }
+    pub fn edge_on(&self, key: &str, main: bool) -> Edge {
+        self.of(key, main, |s| s.edge).unwrap_or(self.edge)
+    }
+    pub fn reach_on(&self, key: &str, main: bool) -> f32 {
+        self.of(key, main, |s| s.reach).unwrap_or(self.reach)
+    }
+    fn shared(&self) -> Islands {
+        Islands { order: self.order.clone(), left: self.left.clone(), right: self.right.clone() }
+    }
+    pub fn islands_on(&self, key: &str, main: bool) -> Islands {
+        self.of(key, main, |s| s.islands.clone()).unwrap_or_else(|| self.shared())
+    }
+    /// Which list of islands a screen uses, so that dragging edits that list.
+    pub fn whose_islands(&self, key: &str, main: bool) -> Scope {
+        if self.screens.get(key).is_some_and(|s| s.islands.is_some()) {
+            Scope::Screen(key.into())
+        } else if !main && self.others.islands.is_some() {
+            Scope::Others
+        } else {
+            Scope::All
+        }
+    }
+    /// The overrides of one or more screens. The shared settings have none.
+    pub fn layer(&mut self, scope: &Scope) -> Option<&mut ScreenBar> {
+        match scope {
+            Scope::All => None,
+            Scope::Others => Some(&mut self.others),
+            Scope::Screen(key) => Some(self.screens.entry(key.clone()).or_default()),
+        }
+    }
+    /// Edit the islands of a scope. The first edit copies the list it was using.
+    pub fn edit_islands(&mut self, scope: &Scope, main: bool, f: impl FnOnce(&mut Islands)) {
+        let mut islands = match scope {
+            Scope::All => self.shared(),
+            Scope::Others => self.islands_on("", false),
+            Scope::Screen(key) => self.islands_on(key, main),
+        };
+        f(&mut islands);
+        match self.layer(scope) {
+            Some(layer) => layer.islands = Some(islands),
+            None => (self.order, self.left, self.right) = (islands.order, islands.left, islands.right),
+        }
+    }
+    /// Hide an island on one screen, all except the main one, or all, including screens with their own list.
+    pub fn hide_island(&mut self, i: Island, scope: &Scope, main_key: &str) {
+        self.edit_islands(scope, matches!(scope, Scope::Screen(k) if k == main_key), |x| x.place(i, None));
+        if matches!(scope, Scope::Screen(_)) {
+            return;
+        }
+        if *scope == Scope::All {
+            self.others.islands.iter_mut().for_each(|x| x.place(i, None));
+        }
+        for (_, s) in self.screens.iter_mut().filter(|s| *scope == Scope::All || s.0 != main_key) {
+            s.islands.iter_mut().for_each(|x| x.place(i, None));
+        }
     }
 
     /// Screens are in desktop order, main screen first. If all enabled screens were
@@ -417,6 +518,7 @@ impl Default for Bar {
             right: vec![],
             all_screens: true,
             screens: BTreeMap::new(),
+            others: ScreenBar::default(),
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
@@ -481,8 +583,8 @@ impl Ai {
     }
 }
 impl Config {
-    pub fn step_aside_on(&self, key: &str) -> bool {
-        self.bar.screens.get(key).and_then(|s| s.step_aside).unwrap_or(self.games.step_aside)
+    pub fn step_aside_on(&self, key: &str, main: bool) -> bool {
+        self.bar.of(key, main, |s| s.step_aside).unwrap_or(self.games.step_aside)
     }
 
     /// One bad value must not throw away the whole file, so each section is read on its own.
@@ -528,15 +630,12 @@ impl Config {
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
         }
-        let mut seen = std::collections::HashSet::new();
-        self.bar.order.retain(|i| seen.insert(*i));
-        seen.clear();
-        self.bar.left.retain(|i| seen.insert(*i));
-        self.bar.right.retain(|i| seen.insert(*i));
-        for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
-            if !self.bar.order.contains(&must) {
-                self.bar.order.insert(at.min(self.bar.order.len()), must);
-            }
+        let middle = self.bar.order.len() / 2;
+        self.bar.edit_islands(&Scope::All, true, |i| i.repair(&[(Island::Pill, middle), (Island::Status, 0), (Island::Apps, usize::MAX)]));
+        for s in self.bar.screens.values_mut().chain([&mut self.bar.others]) {
+            // The pill and the clock are optional on individual screens.
+            s.islands.iter_mut().for_each(|i| i.repair(&[(Island::Apps, usize::MAX)]));
+            s.reach = s.reach.filter(|r| r.is_finite()).map(|r| r.clamp(Bar::REACH_MIN, Bar::REACH_MAX).round());
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
@@ -567,21 +666,21 @@ mod tests {
     #[test]
     fn screen_choices_follow_the_display_and_survive_a_restart() {
         let mut c = Config::parse("[bar]\nhide = 'covered'\n[games]\nstep_aside = false");
-        assert_eq!(c.bar.hide_on("desk"), Hide::Covered);
-        assert!(!c.step_aside_on("desk"));
-        c.bar.screens.insert("desk".into(), ScreenBar { disabled: false, hide: Some(Hide::Never), step_aside: Some(true) });
+        assert_eq!(c.bar.hide_on("desk", true), Hide::Covered);
+        assert!(!c.step_aside_on("desk", true));
+        c.bar.screens.insert("desk".into(), ScreenBar { hide: Some(Hide::Never), step_aside: Some(true), ..Default::default() });
         c.bar.screens.entry("tv".into()).or_default().disabled = true;
         let mut c = Config::parse(&toml::to_string_pretty(&c).unwrap());
         c.bar.hide = Hide::Always;
-        assert_eq!(c.bar.hide_on("desk"), Hide::Never);
-        assert_eq!(c.bar.hide_on("tv"), Hide::Always);
-        assert!(c.step_aside_on("desk"));
-        assert!(!c.step_aside_on("tv"));
+        assert_eq!(c.bar.hide_on("desk", true), Hide::Never);
+        assert_eq!(c.bar.hide_on("tv", true), Hide::Always);
+        assert!(c.step_aside_on("desk", true));
+        assert!(!c.step_aside_on("tv", true));
         assert_eq!(c.bar.visible_screens(&["tv", "desk"]), [1]);
         assert_eq!(c.bar.visible_screens(&["desk", "tv", "new"]), [0, 2]);
         c.bar.screens.remove("desk");
-        assert_eq!(c.bar.hide_on("desk"), Hide::Always);
-        assert!(!c.step_aside_on("desk"));
+        assert_eq!(c.bar.hide_on("desk", true), Hide::Always);
+        assert!(!c.step_aside_on("desk", true));
     }
 
     #[test]
@@ -610,14 +709,49 @@ mod tests {
     fn an_island_is_in_one_section_only() {
         let mut c = Config::parse("[bar]\nleft = ['disk', 'disk', 'tray']\nright = ['tray', 'status']");
         assert_eq!((c.bar.left.clone(), c.bar.right.clone()), (vec![Island::Disk, Island::Tray], vec![Island::Status]));
-        c.bar.set_align(Island::Tray, Align::Right);
-        assert_eq!((c.bar.align(Island::Tray), c.bar.align(Island::Pill)), (Align::Right, Align::Middle));
-        c.bar.place(Island::Github, Some(Align::Left));
-        c.bar.place(Island::Disk, None);
-        assert!(c.bar.order.contains(&Island::Github) && !c.bar.order.contains(&Island::Disk));
-        assert_eq!(c.bar.align(Island::Disk), Align::Left, "its section is remembered");
+        c.bar.edit_islands(&Scope::All, true, |i| {
+            i.set_align(Island::Tray, Align::Right);
+            assert_eq!((i.align(Island::Tray), i.align(Island::Pill)), (Align::Right, Align::Middle));
+            i.place(Island::Github, Some(Align::Left));
+            i.place(Island::Disk, None);
+            assert!(i.order.contains(&Island::Github) && !i.order.contains(&Island::Disk));
+            assert_eq!(i.align(Island::Disk), Align::Left, "its section is remembered");
+        });
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert_eq!(saved, c);
+    }
+
+    #[test]
+    fn a_screen_asks_its_own_settings_then_those_of_the_others() {
+        let mut c = Config::parse("[bar]\nedge = 'bottom'\nreach = 20\n[bar.others]\nedge = 'bottom'\nhide = 'always'\n[bar.screens.desk]\nedge = 'top'\nreach = 900");
+        assert_eq!((c.bar.edge_on("desk", true), c.bar.edge_on("tv", false)), (Edge::Top, Edge::Bottom));
+        assert_eq!((c.bar.hide_on("desk", true), c.bar.hide_on("tv", false)), (Hide::Never, Hide::Always));
+        assert_eq!((c.bar.reach_on("desk", true), c.bar.reach_on("tv", false)), (Bar::REACH_MAX, 20.0));
+        // The first edit creates a separate list, so later shared changes do not affect it.
+        assert_eq!(c.bar.whose_islands("tv", false), Scope::All);
+        c.bar.edit_islands(&Scope::Others, false, |i| i.order = vec![Island::Status]);
+        c.bar.edit_islands(&Scope::All, true, |i| i.place(Island::Github, Some(Align::Left)));
+        c.repair();
+        assert_eq!(c.bar.islands_on("tv", false).order, [Island::Status, Island::Apps], "apps are always kept");
+        assert!(c.bar.islands_on("desk", true).order.contains(&Island::Github));
+        assert_eq!((c.bar.whose_islands("tv", false), c.bar.whose_islands("desk", true)), (Scope::Others, Scope::All));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn hiding_an_island_reaches_as_far_as_asked() {
+        let start = || {
+            let mut c = Config::default();
+            c.bar.edit_islands(&Scope::Screen("tv".into()), false, |_| {});
+            c.bar.edit_islands(&Scope::Screen("desk".into()), true, |_| {});
+            c
+        };
+        let shows = |c: &Config| [("desk", true), ("tv", false), ("new", false)].map(|(k, main)| c.bar.islands_on(k, main).order.contains(&Island::Cpu));
+        for (scope, left) in [(Scope::Screen("tv".into()), [true, false, true]), (Scope::Others, [true, false, false]), (Scope::All, [false; 3])] {
+            let mut c = start();
+            c.bar.hide_island(Island::Cpu, &scope, "desk");
+            assert_eq!(shows(&c), left, "{scope:?}");
+        }
     }
 
     #[test]

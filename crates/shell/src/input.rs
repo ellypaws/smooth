@@ -94,7 +94,7 @@ impl App {
             return;
         }
         let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
-        self.screens[n].touched(&self.st, self.motion, x);
+        self.screens[n].touched(self.motion, x);
         self.after(Tick::Reveal, 30);
     }
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
@@ -150,7 +150,7 @@ impl App {
                     (Slot::Pop, None) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
                         let (place, px, py) = (*place, *px, *py);
                         let Some((Act::Window(win), r)) = self.screens[n].spot(Slot::Pop, place).map(|(s, r)| (s.act.clone(), r)) else { return };
-                        let home = self.screens[n].nest(&self.st).unwrap_or_default();
+                        let home = self.screens[n].nest().unwrap_or_default();
                         self.feel(n, Slot::Pop, place, None);
                         self.close(false);
                         self.point(n, None);
@@ -193,7 +193,7 @@ impl App {
         let (x, y) = c.at;
         let glass = |s: &crate::overlay::Overlay| {
             let (x, y) = s.point(x - s.m.x, y - s.m.y);
-            s.hit(&self.st, x, y).is_some()
+            s.hit(x, y).is_some()
         };
         let back = c.home.contains(x as f32, y as f32) || self.screens.iter().any(glass);
         c.to = if back { None } else { wins::landing(c.win, x, y) };
@@ -224,7 +224,7 @@ impl App {
     /// The pointer is at a point of screen `n`, or has left it.
     pub fn point(&mut self, n: usize, at: Option<(f32, f32)>) {
         let win = self.screens[n].input;
-        let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
+        let hit = at.and_then(|(x, y)| self.screens[n].hit(x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         if hit == self.hover {
@@ -239,7 +239,7 @@ impl App {
             if let Some(k) = self.index(w) {
                 let _ = self.screens[k].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
                 if let Slot::Bar(i) = slot {
-                    self.screens[k].lift(&self.st, i, false, self.motion);
+                    self.screens[k].lift(i, false, self.motion);
                 }
                 if slot == Slot::Bar(Island::Apps) {
                     self.screens[k].magnify(None, self.motion);
@@ -249,7 +249,7 @@ impl App {
         if let Some((_, slot, place)) = hit {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
             if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
-                self.screens[n].lift(&self.st, i, true, self.motion);
+                self.screens[n].lift(i, true, self.motion);
             }
             if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
                 self.screens[n].magnify(at.map(|a| a.0), self.motion);
@@ -347,7 +347,7 @@ impl App {
         self.point(n, Some((x, y)));
         self.hide_tip();
         self.show_focus(None);
-        let hit = self.screens[n].hit(&self.st, x, y);
+        let hit = self.screens[n].hit(x, y);
         if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
             self.close_menu();
             // The menu was in the way of whatever is under it: this click only closed it.
@@ -356,8 +356,8 @@ impl App {
         let Some((slot, place)) = hit else { return };
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             // On an empty part of the bar the right button still means the bar's menu.
-            if self.is_island(n, slot) && button == Button::Right {
-                self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+            if let (Slot::Bar(i), true, Button::Right) = (slot, self.is_island(n, slot), button) {
+                self.open_menu(What::Menu(Menu::Island(i)), self.screens[n].m.id, x, y);
             } else {
                 self.set_field(self.home_field());
             }
@@ -434,7 +434,7 @@ impl App {
             Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
-                let hit = self.screens[n].hit(&self.st, x, y);
+                let hit = self.screens[n].hit(x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
                 if hit != Some((slot, Some(place))) || spot.label != label {
@@ -550,7 +550,13 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
-            Slide::Reach => self.set(|c| c.bar.reach = Bar::REACH_MIN + (Bar::REACH_MAX - Bar::REACH_MIN) * v),
+            Slide::Reach(scope) => {
+                let reach = (Bar::REACH_MIN + (Bar::REACH_MAX - Bar::REACH_MIN) * v).round();
+                self.set(|c| match c.bar.layer(scope) {
+                    Some(layer) => layer.reach = Some(reach),
+                    None => c.bar.reach = reach,
+                })
+            }
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
@@ -593,7 +599,9 @@ impl App {
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
-        let (s, bar) = (&self.screens[n], &self.st.cfg.bar);
+        let s = &self.screens[n];
+        let (key, main) = (s.m.key.clone(), s.m.primary);
+        let bar = &self.st.islands_on(s.m.id);
         let others = |k: Align| s.bar.iter().filter(move |b| b.0 != i && bar.align(b.0) == k).map(|b| (b.0, b.1.rect));
         let left = others(Align::Left).map(|o| o.1.right()).reduce(f32::max);
         let right = others(Align::Right).map(|o| o.1.x).reduce(f32::min);
@@ -605,12 +613,15 @@ impl App {
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
         order.insert(at, i);
-        if moved || order != self.st.cfg.bar.order {
+        if moved || order != bar.order {
+            let whose = self.st.cfg.bar.whose_islands(&key, main);
             self.set(|c| {
-                c.bar.order = order;
-                if moved {
-                    c.bar.set_align(i, to);
-                }
+                c.bar.edit_islands(&whose, main, |x| {
+                    x.order = order;
+                    if moved {
+                        x.set_align(i, to);
+                    }
+                })
             });
         }
     }
@@ -618,7 +629,7 @@ impl App {
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let Some((slot, _)) = self.screens[n].hit(x, y) else { return };
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.
@@ -1012,7 +1023,7 @@ impl App {
         if let (Some((w, x, y)), Grab::None) = (self.pointer, &self.grab) {
             if let Some(n) = self.index(w) {
                 let over = self.hover;
-                let hit = self.screens[n].hit(&self.st, x, y).map(|(s, p)| (w, s, p));
+                let hit = self.screens[n].hit(x, y).map(|(s, p)| (w, s, p));
                 if hit == over {
                     if let Some((_, slot, place)) = over {
                         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
@@ -1248,7 +1259,7 @@ impl App {
                 self.last = (sx, sy);
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].desktop_point(sx, sy);
-                let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
+                let on_pill = matches!(self.screens[n].hit(x, y), Some((Slot::Bar(Island::Pill), _)));
                 if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
                     (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {

@@ -3,6 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_core::config::{Island, Scope};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -85,6 +86,38 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
+        }
+        Menu::Island(island) => {
+            let island = *island;
+            let (key, main) = st.display(monitor);
+            let main_key = st.displays.iter().find(|m| m.primary).map_or(String::new(), |m| m.key.clone());
+            let hide = |label: &str, scope: Scope| {
+                let main_key = main_key.clone();
+                i(g::HIDE, label, Act::Set(std::rc::Rc::new(move |c| c.bar.hide_island(island, &scope, &main_key))))
+            };
+            let mut v = vec![];
+            // The clock and the pill stay on the main screen.
+            let own = !island.fixed();
+            if island != Island::Apps {
+                if st.visible_screens().len() > 1 {
+                    if own || !main {
+                        v.push(hide(tr("Hide on this screen"), Scope::Screen(key.into())));
+                    }
+                    if !main {
+                        v.push(hide(tr("Show on the main screen only"), Scope::Others));
+                    }
+                    if own {
+                        v.push(hide(tr("Hide on every screen"), Scope::All));
+                    }
+                } else if own {
+                    v.push(hide(tr("Hide from the bar"), Scope::All));
+                }
+            }
+            if !v.is_empty() {
+                v.push(None);
+            }
+            v.extend(items(st, monitor, &Menu::Bar));
+            v
         }
         Menu::Bar => {
             let mut v = vec![];
