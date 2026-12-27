@@ -161,6 +161,7 @@ Cast = Proyectar
 Accessibility = Accesibilidad
 In the background = En segundo plano
 App in the background = Aplicación en segundo plano
+Show hidden icons = Mostrar iconos ocultos
 {} is listening = {} está usando el micrófono
 Network settings = Configuración de red
 Refresh = Actualizar

@@ -160,6 +160,7 @@ Cast = 캐스트
 Accessibility = 접근성
 In the background = 백그라운드에서 실행 중
 App in the background = 백그라운드 앱
+Show hidden icons = 숨겨진 아이콘 표시
 {} is listening = {}: 마이크 사용 중
 Network settings = 네트워크 설정
 Refresh = 새로 고침

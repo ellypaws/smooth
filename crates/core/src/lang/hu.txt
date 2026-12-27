@@ -159,6 +159,7 @@ Cast = Kivetítés
 Accessibility = Kisegítők
 In the background = A háttérben
 App in the background = Alkalmazás a háttérben
+Show hidden icons = Rejtett ikonok megjelenítése
 {} is listening = {} mikrofont használ
 Network settings = Hálózati beállítások
 Refresh = Frissítés

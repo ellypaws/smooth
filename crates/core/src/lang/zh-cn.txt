@@ -161,6 +161,7 @@ Cast = 投屏
 Accessibility = 辅助功能
 In the background = 后台运行
 App in the background = 后台应用
+Show hidden icons = 显示隐藏的图标
 {} is listening = {}正在使用麦克风
 Network settings = 网络设置
 Refresh = 刷新

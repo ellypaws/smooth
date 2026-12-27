@@ -158,6 +158,7 @@ Cast = Трансляция
 Accessibility = Доступность
 In the background = В фоне
 App in the background = Фоновое приложение
+Show hidden icons = Показать скрытые значки
 {} is listening = {} использует микрофон
 Network settings = Настройки сети
 Refresh = Обновить

@@ -276,13 +276,13 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     let visible = tray_visible(st, ctx, pins.len());
     f.gap(5.0);
     if arrow {
-        f.add(26.0, |ui, r| {
-            let q = r.center(26.0, 32.0);
+        f.add(30.0, |ui, r| {
+            let q = r.center(30.0, 30.0);
             // Point in the direction the popup opens.
             let glyph = if ctx.edge == Edge::Bottom { g::UP } else { g::DOWN };
             ui.p.icon(glyph, q, 11.0, ui.c.dim);
-            let s = ui.spot(q, tr("In the background"), 11.0, Act::Toggle(What::Widget(Island::Tray)));
-            s.tip = Some(tr("In the background").into());
+            let s = ui.spot(q, tr("Show hidden icons"), 15.0, Act::Toggle(What::Widget(Island::Tray)));
+            s.tip = Some(tr("Show hidden icons").into());
         });
     }
     for &i in &pins[..visible] {

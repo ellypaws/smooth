@@ -161,6 +161,7 @@ Cast = Yansıt
 Accessibility = Erişilebilirlik
 In the background = Arka planda
 App in the background = Arka plan uygulaması
+Show hidden icons = Gizli simgeleri göster
 {} is listening = {} mikrofonu kullanıyor
 Network settings = Ağ ayarları
 Refresh = Yenile

@@ -162,6 +162,7 @@ Cast = Transmitir
 Accessibility = Acessibilidade
 In the background = Em segundo plano
 App in the background = Aplicativo em segundo plano
+Show hidden icons = Mostrar ícones ocultos
 {} is listening = {} está usando o microfone
 Network settings = Configurações de rede
 Refresh = Atualizar

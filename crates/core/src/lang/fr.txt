@@ -159,6 +159,7 @@ Cast = Diffuser
 Accessibility = Accessibilité
 In the background = En arrière-plan
 App in the background = Application en arrière-plan
+Show hidden icons = Afficher les icônes cachées
 {} is listening = {} utilise le micro
 Network settings = Paramètres réseau
 Refresh = Actualiser

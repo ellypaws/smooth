@@ -159,6 +159,7 @@ Cast = Übertragen
 Accessibility = Barrierefreiheit
 In the background = Im Hintergrund
 App in the background = App im Hintergrund
+Show hidden icons = Ausgeblendete Symbole anzeigen
 {} is listening = {} nutzt das Mikrofon
 Network settings = Netzwerkeinstellungen
 Refresh = Aktualisieren

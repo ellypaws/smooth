@@ -159,6 +159,7 @@ Cast = Vysílat
 Accessibility = Usnadnění
 In the background = Na pozadí
 App in the background = Aplikace na pozadí
+Show hidden icons = Zobrazit skryté ikony
 {} is listening = {} používá mikrofon
 Network settings = Nastavení sítě
 Refresh = Obnovit

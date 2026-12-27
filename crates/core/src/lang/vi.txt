@@ -162,6 +162,7 @@ Cast = Truyền
 Accessibility = Trợ năng
 In the background = Chạy nền
 App in the background = Ứng dụng chạy nền
+Show hidden icons = Hiện các biểu tượng ẩn
 {} is listening = {} đang dùng micrô
 Network settings = Cài đặt mạng
 Refresh = Làm mới

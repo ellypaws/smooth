@@ -161,6 +161,7 @@ Cast = キャスト
 Accessibility = アクセシビリティ
 In the background = バックグラウンド
 App in the background = バックグラウンドのアプリ
+Show hidden icons = 隠れているアイコンを表示
 {} is listening = {} がマイクを使用中
 Network settings = Wi-Fiの設定
 Refresh = 更新
