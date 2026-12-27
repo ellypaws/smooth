@@ -588,12 +588,12 @@ impl Overlay {
     }
 
     /// Take clicks exactly where there is glass.
-    fn mask(&mut self, st: &State) {
+    pub fn mask(&mut self, st: &State) {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
         if self.side != Side::Here && !self.kept_off {
-            // A thread at the edge brings the bar back.
-            let strip = (2.0 * k).round().max(2.0) as i32;
+            // Moving the pointer into this area shows the bar.
+            let strip = (st.cfg.bar.reach * k).round().max(2.0) as i32;
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
         }
