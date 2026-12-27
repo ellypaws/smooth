@@ -262,6 +262,9 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            let place = cfg.bar.hidden_tray;
+            let places = [(tr("Quick settings"), HiddenTray::Quick), (tr("Popup"), HiddenTray::Popup), (tr("Both"), HiddenTray::Both)];
+            l.pick(tr("Hidden tray icons"), "", &places.map(|(name, p)| (name, p == place, Rc::new(move |c: &mut Config| c.bar.hide_tray_in(p)) as Change)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));

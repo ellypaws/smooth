@@ -22,6 +22,10 @@ choice!(
     AppsOn { Everywhere, MainAndOwn, Own }
 );
 choice!(
+    /// Where the tray icons that are not on the bar are.
+    HiddenTray { Quick, Popup, Both }
+);
+choice!(
     /// When the bar leaves by itself.
     Hide { Never, Covered, Always }
 );
@@ -206,6 +210,8 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// Where the other icons are. The popup opens from a button next to the pinned ones.
+    pub hidden_tray: HiddenTray,
 }
 
 impl Bar {
@@ -214,11 +220,23 @@ impl Bar {
             self.tray_pins.retain(|k| k != key);
         } else {
             self.tray_pins.push(key.to_owned());
-            if !self.order.contains(&Island::Tray) {
-                let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-                self.order.insert(at, Island::Tray);
-            }
+            self.show_tray();
         }
+    }
+    fn show_tray(&mut self) {
+        if !self.order.contains(&Island::Tray) {
+            let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+            self.order.insert(at, Island::Tray);
+        }
+    }
+    pub fn hide_tray_in(&mut self, place: HiddenTray) {
+        self.hidden_tray = place;
+        if self.tray_popup() {
+            self.show_tray();
+        }
+    }
+    pub fn tray_popup(&self) -> bool {
+        self.hidden_tray != HiddenTray::Quick
     }
 }
 
@@ -356,6 +374,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            hidden_tray: HiddenTray::Quick,
         }
     }
 }
@@ -519,6 +538,17 @@ mod tests {
         c.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(c.bar.order.last(), Some(&Island::Tray));
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+    }
+    #[test]
+    fn choosing_the_popup_adds_the_tray_island() {
+        let mut c = Config::default();
+        assert!(!c.bar.tray_popup() && !c.bar.order.contains(&Island::Tray));
+        for place in [HiddenTray::Popup, HiddenTray::Both] {
+            c.bar.hide_tray_in(place);
+            assert!(c.bar.tray_popup() && c.bar.order.windows(2).any(|pair| pair == [Island::Tray, Island::Status]));
+            assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        }
     }
     #[test]
     fn languages_round_trip() {

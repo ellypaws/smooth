@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Edge, Island};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -239,18 +239,46 @@ fn pinned_tray(st: &State) -> impl Iterator<Item = usize> + '_ {
     st.cfg.bar.tray_pins.iter().filter_map(|key| st.tray.iter().position(|t| t.available() && t.pin_key == *key))
 }
 
+/// How many pinned icons fit on the bar of a screen. Without the popup button, one slot is used for the "+N" counter.
+pub fn tray_visible(st: &State, ctx: Ctx, pins: usize) -> usize {
+    let slots = ((ctx.w * 0.18 / 32.0) as usize).max(2);
+    if pins <= slots {
+        pins
+    } else if st.cfg.bar.tray_popup() {
+        slots
+    } else {
+        slots - 1
+    }
+}
+/// The icons that are not on the bar of this screen.
+pub fn off_the_bar(st: &State, ctx: Ctx) -> Vec<usize> {
+    let pins: Vec<_> = pinned_tray(st).collect();
+    let on = &pins[..tray_visible(st, ctx, pins.len())];
+    (0..st.tray.len()).filter(|i| st.tray[*i].available() && !on.contains(i)).collect()
+}
+
 fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     let pins: Vec<_> = pinned_tray(st).collect();
-    if pins.is_empty() {
+    let arrow = st.cfg.bar.tray_popup() && st.tray.iter().any(|t| t.available());
+    if pins.is_empty() && !arrow {
         return;
     }
-    let slots = ((ctx.w * 0.18 / 32.0) as usize).max(2);
-    let visible = if pins.len() > slots { slots - 1 } else { pins.len() };
+    let visible = tray_visible(st, ctx, pins.len());
     f.gap(5.0);
+    if arrow {
+        f.add(30.0, |ui, r| {
+            let q = r.center(30.0, 30.0);
+            // Point in the direction the popup opens.
+            let glyph = if st.cfg.bar.edge == Edge::Bottom { g::UP } else { g::DOWN };
+            ui.p.icon(glyph, q, 11.0, ui.c.dim);
+            let s = ui.spot(q, tr("Show hidden icons"), 15.0, Act::Toggle(What::Widget(Island::Tray)));
+            s.tip = Some(tr("Show hidden icons").into());
+        });
+    }
     for &i in &pins[..visible] {
         f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
     }
-    if visible < pins.len() {
+    if visible < pins.len() && !arrow {
         f.add(36.0, |ui, r| {
             let q = r.center(36.0, 32.0);
             ui.center(&format!("+{}", pins.len() - visible), q, 12.0, 600, ui.c.dim);

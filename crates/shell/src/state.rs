@@ -439,6 +439,13 @@ pub struct State {
     pub autostart: bool,
 }
 
+impl What {
+    /// Whether this panel lists the background tray icons.
+    pub fn has_tray(&self) -> bool {
+        matches!(self, What::Quick(Quick::Main) | What::Widget(Island::Tray))
+    }
+}
+
 impl State {
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);

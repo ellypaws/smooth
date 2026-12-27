@@ -110,7 +110,9 @@ pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{Quick, What};
     use smooth_compose::Gfx;
+    use smooth_core::config::HiddenTray;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
@@ -143,6 +145,38 @@ mod tests {
         }
         let width = bar::size(&st, &sh, ctx, Island::Tray).0;
         assert!(width > 42.0 && width <= ctx.w * 0.2);
+    }
+
+    #[test]
+    fn the_popup_lists_icons_that_are_not_on_the_bar() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        for i in 1..=30 {
+            let mut icon = smooth_platform::tray::Icon::default();
+            icon.pin_key = format!("app:chat:{i}");
+            icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+            st.tray.push(icon);
+        }
+        st.cfg.bar.hide_tray_in(HiddenTray::Popup);
+        let width = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).iter().find(|i| i.0 == Island::Tray).map_or(0.0, |i| i.1.w);
+        assert!(width(&st, &mut ctx) > 0.0, "the island shows without any pins");
+        assert_eq!(bar::off_the_bar(&st, ctx).len(), 30);
+        st.cfg.bar.toggle_tray_pin("app:chat:2");
+        let off = bar::off_the_bar(&st, ctx);
+        assert!(off.len() == 29 && !off.contains(&1));
+        // Pinned icons that do not fit on the bar are in the popup too.
+        for i in 3..=30 {
+            st.cfg.bar.toggle_tray_pin(&format!("app:chat:{i}"));
+        }
+        assert_eq!(bar::off_the_bar(&st, ctx).len() + bar::tray_visible(&st, ctx, 30), 30);
+        let mut quick = |place| {
+            st.cfg.bar.hide_tray_in(place);
+            crate::views::size(&st, &sh, ctx, &What::Quick(Quick::Main)).1
+        };
+        let (popup, both, only) = (quick(HiddenTray::Popup), quick(HiddenTray::Both), quick(HiddenTray::Quick));
+        assert!(popup < both && both == only);
+        st.tray.clear();
+        assert_eq!(width(&st, &mut ctx), 0.0);
     }
 
     #[test]
