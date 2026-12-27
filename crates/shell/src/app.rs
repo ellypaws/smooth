@@ -1751,6 +1751,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        (self.st.tray_pointed, self.st.tray_focused) = (None, None);
         if p.what == What::Switcher {
             self.clear_switch();
         }

@@ -397,6 +397,9 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
+    /// The tray icon the pointer is on in a panel, and the one the keyboard is on.
+    pub tray_pointed: Option<String>,
+    pub tray_focused: Option<String>,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -483,6 +486,8 @@ impl State {
             shot: None,
             volume_until: None,
             tray: vec![],
+            tray_pointed: None,
+            tray_focused: None,
             weather: None,
             towns: vec![],
             events: vec![],
