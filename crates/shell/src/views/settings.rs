@@ -262,9 +262,13 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
-                let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+            for i in Island::ALL.iter().copied() {
+                let now = cfg.bar.order.contains(&i).then(|| cfg.bar.align(i));
+                let places = [(tr("Off"), None), (tr("Left"), Some(Align::Left)), (tr("Middle"), Some(Align::Middle)), (tr("Right"), Some(Align::Right))];
+                // The tray island is controlled by its pins.
+                let stays = i.fixed() || i == Island::Tray;
+                let items: Vec<_> = places.into_iter().filter(|p| !stays || p.1.is_some()).map(|(n, p)| (n, now == p, Rc::new(move |c: &mut Config| c.bar.place(i, p)) as Change)).collect();
+                l.pick(island_name(i), "", &items);
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
