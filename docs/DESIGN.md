@@ -32,7 +32,7 @@ Each monitor has a pair of windows covering all of it:
 - the **showing** window has no redirection bitmap, holds the tree of visuals and lets every click through;
 - the **input** window is invisible and has a region cut to the islands and panels, so clicks elsewhere reach whatever is below.
 
-Where the bar is, what is on it and when it hides is looked up for each screen: first in its own settings, then, unless it is the main one, in
+Where the bar is and what is on it is looked up for each screen: first in its own settings, then, unless it is the main one, in
 those of the others, then in the shared ones (`Bar::of`). Screens are known by a hash of their device path, as Windows numbers them anew.
 
 One pair per screen, however many islands there are, is what makes a pill able to grow into a panel without any window being

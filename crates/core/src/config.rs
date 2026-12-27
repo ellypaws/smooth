@@ -318,8 +318,12 @@ impl Bar {
         } else {
             self.tray_pins.push(key.to_owned());
             if !self.order.contains(&Island::Tray) {
-                let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-                self.order.insert(at, Island::Tray);
+                // Lists of single screens were copied before there was a tray.
+                let own = self.screens.values_mut().chain([&mut self.others]).filter_map(|s| s.islands.as_mut());
+                for list in own.chain([&mut self.order]).filter(|x| !x.contains(&Island::Tray)) {
+                    let at = list.iter().position(|i| *i == Island::Status).unwrap_or(0);
+                    list.insert(at, Island::Tray);
+                }
             }
         }
     }
@@ -614,6 +618,19 @@ mod tests {
         c.bar.arrange(vec![Island::Apps, Island::Status], "tv", false);
         assert_eq!(c.bar.islands_on("new", false), [Island::Apps, Island::Status], "screens with the same list move together");
         assert_eq!(c.bar.order, Bar::default().order);
+    }
+
+    #[test]
+    fn the_first_tray_pin_shows_on_screens_with_their_own_islands() {
+        let mut b = Bar::default();
+        b.show_island(Island::Cpu, false, &Scope::Screen("tv".into()), "desk");
+        b.toggle_tray_pin("app:chat:1");
+        let shows = |b: &Bar| [("desk", true), ("tv", false)].map(|(k, main)| b.islands_on(k, main).contains(&Island::Tray));
+        assert_eq!(shows(&b), [true; 2]);
+        // Hidden there later, it stays hidden.
+        b.show_island(Island::Tray, false, &Scope::Screen("tv".into()), "desk");
+        b.toggle_tray_pin("app:mail:1");
+        assert_eq!(shows(&b), [true, false]);
     }
 
     #[test]
