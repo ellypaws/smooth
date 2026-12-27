@@ -378,6 +378,7 @@ Shows public contributions of this user = Bu kullanıcının herkese açık katk
 User name = Kullanıcı adı
 Connected: limits update while you use it = Bağlı: kullandıkça limitler güncellenir
 Reads your limits from Claude Code, never your account = Limitlerinizi Claude Code’dan okur, hesabınızı asla okumaz
+Already provided by T3 Code = T3 Code bu sınırları zaten biliyor
 Claude Code also tells when limits start over = Limitlerin ne zaman yenileneceğini de söyler
 Nothing is read = Hiçbir şey okunmaz
 What stays here = Bu bilgisayarda kalanlar

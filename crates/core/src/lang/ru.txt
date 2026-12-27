@@ -375,6 +375,7 @@ Shows public contributions of this user = Показывает публичну�
 User name = Имя пользователя
 Connected: limits update while you use it = Подключено: лимиты обновляются во время работы
 Reads your limits from Claude Code, never your account = Читает лимиты из Claude Code без входа в аккаунт
+Already provided by T3 Code = T3 Code уже знает эти лимиты
 Claude Code also tells when limits start over = Сообщает и время сброса лимитов
 Nothing is read = Ничего не читается
 What stays here = Что хранится здесь

@@ -376,6 +376,7 @@ Shows public contributions of this user = Affiche les contributions publiques de
 User name = Nom d'utilisateur
 Connected: limits update while you use it = Connecté : les limites s'actualisent à l'usage
 Reads your limits from Claude Code, never your account = Lit vos limites depuis Claude Code, jamais votre compte
+Already provided by T3 Code = T3 Code connaît déjà ces limites
 Claude Code also tells when limits start over = Indique aussi quand les limites repartent
 Nothing is read = Rien n'est lu
 What stays here = Ce qui reste ici

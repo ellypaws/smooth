@@ -378,6 +378,7 @@ Shows public contributions of this user = 显示该用户的公开贡献记录
 User name = 用户名
 Connected: limits update while you use it = 已连接，使用时自动更新额度
 Reads your limits from Claude Code, never your account = 从 Claude Code 读取额度，绝不读取你的账户
+Already provided by T3 Code = T3 Code 已掌握这些限额
 Claude Code also tells when limits start over = Claude Code 还会告知额度何时重置
 Nothing is read = 不读取任何内容
 What stays here = 本地保存的内容

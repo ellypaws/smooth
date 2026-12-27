@@ -378,6 +378,7 @@ Shows public contributions of this user = このユーザーの公開コント�
 User name = ユーザー名
 Connected: limits update while you use it = 接続済み: 使用中に残量が更新されます
 Reads your limits from Claude Code, never your account = 利用枠は Claude Code から読み取り、アカウントには触れません
+Already provided by T3 Code = この利用枠は T3 Code がすでに把握しています
 Claude Code also tells when limits start over = 利用枠のリセット時刻もわかります
 Nothing is read = 何も読み取りません
 What stays here = このPCに残るもの

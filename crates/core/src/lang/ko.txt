@@ -377,6 +377,7 @@ Shows public contributions of this user = 이 사용자의 공개 기여 내역�
 User name = 사용자 이름
 Connected: limits update while you use it = 연결됨. 사용 중에 한도가 업데이트됩니다.
 Reads your limits from Claude Code, never your account = 사용 한도는 Claude Code에서 읽으며 계정은 읽지 않습니다
+Already provided by T3 Code = T3 Code가 이미 이 한도를 알고 있습니다
 Claude Code also tells when limits start over = 한도가 언제 초기화되는지도 알려 줍니다
 Nothing is read = 아무것도 읽지 않습니다
 What stays here = 이 PC에 저장되는 데이터
