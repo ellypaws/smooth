@@ -728,9 +728,8 @@ impl Overlay {
         }
         let shown: Vec<(&str, f32)> = tray.page.out.spots.iter().filter_map(|s| Some((s.tray.as_deref()?, s.r.cx() + tray.rect.x))).collect();
         let centres: Vec<f32> = shown.iter().map(|s| s.1).collect();
-        let slots = views::bar::tray_slots(self.ctx);
-        // With more pins than places, the last one belongs to the number of the others.
-        let last = if others.len() + 1 > slots { slots - 2 } else { others.len() };
+        // Pins past the last slot are not shown on the bar.
+        let last = (views::bar::tray_visible(st, self.ctx, others.len() + 1) - 1).min(others.len());
         let to = insert_index(&centres, shown.iter().position(|s| s.0 == key), x).min(last);
         TrayDrop::Before(others.get(to).map(|k| (*k).clone()))
     }

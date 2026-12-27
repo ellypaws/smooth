@@ -359,6 +359,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            l.toggle(tr("Show hidden tray icons in a popup"), tr("Moves them out of Quick settings"), cfg.bar.tray_arrow, |c| c.bar.toggle_tray_arrow());
             // The tray island is controlled by its pins.
             let shared = Islands { order: cfg.bar.order.clone(), left: cfg.bar.left.clone(), right: cfg.bar.right.clone() };
             islands(l, &shared, |i| i.fixed() || i == Island::Tray, &Scope::All, true);

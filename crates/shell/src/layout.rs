@@ -104,6 +104,7 @@ pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{Quick, What};
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
@@ -137,6 +138,38 @@ mod tests {
         }
         let width = bar::size(&st, &sh, ctx, Island::Tray).0;
         assert!(width > 42.0 && width <= ctx.w * 0.2);
+    }
+
+    #[test]
+    fn the_popup_lists_icons_that_are_not_on_the_bar() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        for i in 1..=30 {
+            let mut icon = smooth_platform::tray::Icon::default();
+            icon.pin_key = format!("app:chat:{i}");
+            icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+            st.tray.push(icon);
+        }
+        st.cfg.bar.toggle_tray_arrow();
+        let width = |st: &State, ctx: &mut Ctx| islands(st, &sh, ctx, None).iter().find(|i| i.0 == Island::Tray).map_or(0.0, |i| i.1.w);
+        assert!(width(&st, &mut ctx) > 0.0, "the island shows without any pins");
+        assert_eq!(bar::off_the_bar(&st, ctx).len(), 30);
+        st.cfg.bar.toggle_tray_pin("app:chat:2");
+        let off = bar::off_the_bar(&st, ctx);
+        assert!(off.len() == 29 && !off.contains(&1));
+        // Pinned icons that do not fit on the bar are in the popup too.
+        for i in 3..=30 {
+            st.cfg.bar.toggle_tray_pin(&format!("app:chat:{i}"));
+        }
+        assert_eq!(bar::off_the_bar(&st, ctx).len() + bar::tray_slots(ctx), 30);
+        assert!(
+            crate::views::size(&st, &sh, ctx, &What::Quick(Quick::Main)).1 < {
+                st.cfg.bar.toggle_tray_arrow();
+                crate::views::size(&st, &sh, ctx, &What::Quick(Quick::Main)).1
+            }
+        );
+        st.tray.clear();
+        assert_eq!(width(&st, &mut ctx), 0.0);
     }
 
     #[test]

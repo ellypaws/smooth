@@ -226,6 +226,8 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// Show the other icons in a popup next to the pinned ones instead of in Quick settings.
+    pub tray_arrow: bool,
 }
 
 /// The islands of a bar, their order, and which are in the left and right sections.
@@ -414,9 +416,18 @@ impl Bar {
         self.tray_pins.retain(|k| k != key);
         let at = before.and_then(|b| self.tray_pins.iter().position(|k| k == b)).unwrap_or(self.tray_pins.len());
         self.tray_pins.insert(at, key.to_owned());
+        self.show_tray();
+    }
+    fn show_tray(&mut self) {
         if !self.order.contains(&Island::Tray) {
             let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
             self.order.insert(at, Island::Tray);
+        }
+    }
+    pub fn toggle_tray_arrow(&mut self) {
+        self.tray_arrow ^= true;
+        if self.tray_arrow {
+            self.show_tray();
         }
     }
 
@@ -574,6 +585,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            tray_arrow: false,
         }
     }
 }
@@ -860,6 +872,18 @@ mod tests {
         assert_eq!(c, was);
         c.bar.drop_tray("c", &TrayDrop::Out);
         assert_eq!(c.bar.tray_pins, ["b", "a"]);
+    }
+    #[test]
+    fn enabling_the_popup_adds_the_tray_island() {
+        let mut c = Config::default();
+        assert!(!c.bar.tray_arrow && !c.bar.order.contains(&Island::Tray));
+        c.bar.toggle_tray_arrow();
+        assert!(c.bar.order.windows(2).any(|pair| pair == [Island::Tray, Island::Status]));
+        let was = c.bar.order.clone();
+        c.bar.toggle_tray_arrow();
+        c.bar.toggle_tray_arrow();
+        assert_eq!(c.bar.order, was);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
     #[test]
     fn languages_round_trip() {

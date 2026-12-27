@@ -465,6 +465,13 @@ pub struct State {
     pub autostart: bool,
 }
 
+impl What {
+    /// Whether this panel lists the background tray icons.
+    pub fn has_tray(&self) -> bool {
+        matches!(self, What::Quick(Quick::Main) | What::Widget(Island::Tray))
+    }
+}
+
 impl State {
     /// The bar with the current tray drag applied as a preview.
     pub fn bar_shown(&self) -> Cow<'_, Bar> {
