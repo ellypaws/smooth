@@ -474,6 +474,10 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        if self.bar.tray_popup() {
+            // Its button is on the tray island.
+            self.bar.show_tray();
+        }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -549,6 +553,7 @@ mod tests {
             assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
             assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         }
+        assert!(Config::parse("[bar]\nhidden_tray = 'popup'").bar.order.contains(&Island::Tray), "also when written by hand");
     }
     #[test]
     fn languages_round_trip() {

@@ -68,6 +68,8 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// Where the tray icons that are not on the bar can be.
+    HiddenTray,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
