@@ -2354,6 +2354,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_screen_has_its_own_wallpaper() {
+        let picture = |c: u8| os::image::Pixels { w: 1, h: 1, bgra: vec![c, c, c, 255] };
+        let mut have = HashMap::new();
+        assert!(replace_pictures(&mut have, vec![(1, picture(10)), (2, picture(20))]));
+        assert_eq!((have[&1].bgra[0], have[&2].bgra[0]), (10, 20));
+        assert!(!replace_pictures(&mut have, vec![(1, picture(10)), (2, picture(20))]), "nothing to draw again");
+        // A slideshow changes one of them, then a screen is unplugged.
+        assert!(replace_pictures(&mut have, vec![(1, picture(10)), (2, picture(30))]));
+        assert_eq!((have[&1].bgra[0], have[&2].bgra[0]), (10, 30));
+        assert!(replace_pictures(&mut have, vec![(1, picture(10))]) && !have.contains_key(&2));
+    }
+
+    #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {
         // Enter game mode when a fullscreen game covers a screen.
         assert!(step_aside_game(true, false, true, true, false));

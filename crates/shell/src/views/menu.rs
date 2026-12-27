@@ -2,8 +2,9 @@
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
+use crate::views::settings;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Island, Scope};
+use smooth_core::config::{HiddenTray, Island, Scope};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -167,6 +168,10 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![line(smooth_core::i18n::AUTO, tr("Auto"))];
             v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
+        }
+        Menu::HiddenTray => {
+            let line = |p: HiddenTray| i(if st.cfg.bar.hidden_tray == p { g::CHECK } else { NONE }, settings::hidden_tray(p), Act::Set(std::rc::Rc::new(move |c| c.bar.hide_tray_in(p))));
+            settings::HIDDEN_TRAY.into_iter().map(line).collect()
         }
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),

@@ -459,8 +459,16 @@ impl Bar {
     }
     fn show_tray(&mut self) {
         if !self.order.contains(&Island::Tray) {
-            let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-            self.order.insert(at, Island::Tray);
+            // Lists of single screens were copied before there was a tray.
+            let mut shared = self.shared();
+            for own in self.screens.values_mut().chain([&mut self.others]).filter_map(|s| s.islands.as_mut()).chain([&mut shared]) {
+                if !own.order.contains(&Island::Tray) {
+                    let at = own.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+                    own.order.insert(at, Island::Tray);
+                    own.set_align(Island::Tray, own.align(Island::Status));
+                }
+            }
+            self.set_shared(shared);
         }
     }
     pub fn hide_tray_in(&mut self, place: HiddenTray) {
@@ -736,6 +744,10 @@ impl Config {
             s.islands.iter_mut().for_each(|i| i.repair(&[(Island::Apps, usize::MAX)]));
             s.reach = s.reach.filter(|r| r.is_finite()).map(|r| r.clamp(Bar::REACH_MIN, Bar::REACH_MAX).round());
         }
+        if self.bar.tray_popup() {
+            // Its button is on the tray island.
+            self.bar.show_tray();
+        }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.look.shadow = if self.look.shadow.is_finite() { self.look.shadow.clamp(0.0, 1.0) } else { 1.0 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
@@ -836,6 +848,19 @@ mod tests {
     }
 
     #[test]
+    fn the_first_tray_pin_shows_on_screens_with_their_own_islands() {
+        let mut b = Bar::default();
+        b.place_island(Island::Cpu, None, &Scope::Screen("tv".into()), "desk");
+        b.toggle_tray_pin("app:chat:1");
+        let shows = |b: &Bar| [("desk", true), ("tv", false)].map(|(k, main)| b.islands_on(k, main).order.contains(&Island::Tray));
+        assert_eq!(shows(&b), [true; 2]);
+        // Hidden there later, it stays hidden.
+        b.place_island(Island::Tray, None, &Scope::Screen("tv".into()), "desk");
+        b.toggle_tray_pin("app:mail:1");
+        assert_eq!(shows(&b), [true, false]);
+    }
+
+    #[test]
     fn a_choice_reaches_exactly_the_screens_it_was_made_for() {
         let edges = |b: &Bar| ["desk", "tv", "new"].map(|k| b.edge_on(k, k == "desk") == Edge::Top);
         let cpu = |b: &Bar| ["desk", "tv", "new"].map(|k| b.islands_on(k, k == "desk").order.contains(&Island::Cpu));
@@ -932,6 +957,7 @@ mod tests {
             assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
             assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
         }
+        assert!(Config::parse("[bar]\nhidden_tray = 'popup'").bar.order.contains(&Island::Tray), "also when written by hand");
     }
     #[test]
     fn languages_round_trip() {

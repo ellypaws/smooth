@@ -189,6 +189,15 @@ macro_rules! picks {
     };
 }
 
+pub const HIDDEN_TRAY: [HiddenTray; 3] = [HiddenTray::Quick, HiddenTray::Popup, HiddenTray::Both];
+pub fn hidden_tray(p: HiddenTray) -> &'static str {
+    match p {
+        HiddenTray::Quick => tr("Quick settings"),
+        HiddenTray::Popup => tr("Popup"),
+        HiddenTray::Both => tr("Both"),
+    }
+}
+
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
@@ -440,9 +449,8 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            let place = cfg.bar.hidden_tray;
-            let places = [(tr("Quick settings"), HiddenTray::Quick), (tr("Popup"), HiddenTray::Popup), (tr("Both"), HiddenTray::Both)];
-            l.pick(tr("Hidden tray icons"), "", &places.map(|(name, p)| (name, p == place, Rc::new(move |c: &mut Config| c.bar.hide_tray_in(p)) as Change)));
+            let widest = HIDDEN_TRAY.iter().map(|p| l.ui.p.measure(hidden_tray(*p), 13.0, 600)).fold(0.0, f32::max);
+            l.select(tr("Hidden tray icons"), "", hidden_tray(cfg.bar.hidden_tray), widest, Menu::HiddenTray);
             // The tray island is controlled by its pins.
             islands(l, &[cfg.bar.islands_on("", true)], |i| i.fixed() || i == Island::Tray, &Scope::All, None);
             if cfg.bar.order.contains(&Island::Disk) {
@@ -610,8 +618,8 @@ fn rows(l: &mut List, p: Page) {
             );
             l.pick(tr("Numbers and rings show"), "", picks!(cfg.ai.count, ai.count; tr("What is left") => Count::Left, tr("What is used") => Count::Used));
             l.pick(tr("Which limit"), "", picks!(cfg.ai.number, ai.number; tr("The most used") => Number::Fullest, tr("Session") => Number::Session, tr("Week") => Number::Week));
-            let on = cfg.bar.order.contains(&Island::Ai);
-            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != Island::Ai) } else { c.bar.order.push(Island::Ai) })));
+            let (on, key, place) = (st.has_island(Island::Ai), st.main_key(), cfg.bar.islands_on("", true).align(Island::Ai));
+            l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| c.bar.place_island(Island::Ai, (!on).then_some(place), &Scope::All, &key))));
             l.section(tr("Notifications"));
             l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
         }
