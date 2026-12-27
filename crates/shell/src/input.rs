@@ -635,6 +635,7 @@ impl App {
                     self.dirty |= topic::MEDIA;
                 }
             }
+            Slide::Shadow => self.set(|c| c.look.shadow = (v * 20.0).round() / 20.0),
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::Reach(scope) => {
                 let reach = (Bar::REACH_MIN + (Bar::REACH_MAX - Bar::REACH_MIN) * v).round();

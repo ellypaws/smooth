@@ -1,5 +1,5 @@
 //! Settings. Each page is a list of rows; every change applies at once.
-use super::bar::{limit, utc};
+use super::bar::{limit, percent, utc};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
@@ -312,6 +312,12 @@ fn rows(l: &mut List, p: Page) {
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
+            }
+            if let Some(q) = l.row(tr("Shadow"), tr("Around the bar and panels"), 270.0) {
+                let r = rect(q.right() - 220.0 - 50.0, q.cy() - 15.0, 220.0, 30.0);
+                l.ui.slider(r, cfg.look.shadow, None, tr("Shadow"), Slide::Shadow);
+                let color = l.ui.c.text;
+                l.ui.right(&percent(cfg.look.shadow), rect(q.right() - 46.0, q.y, 46.0, q.h), 12.5, 400, color);
             }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");

@@ -268,10 +268,13 @@ impl Overlay {
         Ok(o)
     }
     fn shadow(st: &State) -> f32 {
-        if st.pal.dark {
-            1.0
-        } else {
-            0.55
+        st.cfg.look.shadow * if st.pal.dark { 1.0 } else { 0.55 }
+    }
+    /// Update the shadow without rebuilding the glass, so the slider stays smooth.
+    pub fn reshadow(&mut self, st: &State) {
+        self.style.shadow_strength = Self::shadow(st);
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten()) {
+            let _ = s.glass.shadow_strength(self.style.shadow_strength);
         }
     }
     /// Pixels of the window as units of the interface.
