@@ -298,6 +298,18 @@ pub struct ScreenBar {
     pub step_aside: Option<bool>,
 }
 
+/// Where a dragged tray icon would go.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum TrayDrop {
+    /// Letting go changes nothing.
+    #[default]
+    Keep,
+    /// Pinned before that pin, or last.
+    Before(Option<String>),
+    /// Off the bar.
+    Out,
+}
+
 impl Bar {
     fn of<T>(&self, key: &str, main: bool, get: impl Fn(&ScreenBar) -> Option<T>) -> Option<T> {
         self.screens.get(key).and_then(&get).or_else(|| if main { None } else { get(&self.others) })
@@ -383,11 +395,30 @@ impl Bar {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
         } else {
-            self.tray_pins.push(key.to_owned());
-            if !self.order.contains(&Island::Tray) {
-                let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-                self.order.insert(at, Island::Tray);
-            }
+            self.pin_tray_before(key, None);
+        }
+    }
+
+    /// Pin `key`, or move its pin, so that it stands before the pin `before`, or last.
+    pub fn pin_tray_before(&mut self, key: &str, before: Option<&str>) {
+        if before == Some(key) {
+            return;
+        }
+        self.tray_pins.retain(|k| k != key);
+        let at = before.and_then(|b| self.tray_pins.iter().position(|k| k == b)).unwrap_or(self.tray_pins.len());
+        self.tray_pins.insert(at, key.to_owned());
+        if !self.order.contains(&Island::Tray) {
+            let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
+            self.order.insert(at, Island::Tray);
+        }
+    }
+
+    /// What letting go of a dragged tray icon does to the pins.
+    pub fn drop_tray(&mut self, key: &str, to: &TrayDrop) {
+        match to {
+            TrayDrop::Keep => {}
+            TrayDrop::Before(before) => self.pin_tray_before(key, before.as_deref()),
+            TrayDrop::Out => self.tray_pins.retain(|k| k != key),
         }
     }
 }
@@ -790,6 +821,28 @@ mod tests {
         c.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(c.bar.order.last(), Some(&Island::Tray));
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+    }
+    #[test]
+    fn dragged_tray_icons_land_where_they_are_dropped() {
+        let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]");
+        let before = |k: &str| TrayDrop::Before(Some(k.into()));
+        c.bar.drop_tray("a", &TrayDrop::Before(None));
+        assert_eq!(c.bar.tray_pins, ["a"]);
+        assert!(c.bar.order.contains(&Island::Tray), "the first pin adds the tray island");
+        c.bar.drop_tray("b", &before("a"));
+        c.bar.drop_tray("c", &before("a"));
+        assert_eq!(c.bar.tray_pins, ["b", "c", "a"]);
+        c.bar.drop_tray("a", &before("b"));
+        assert_eq!(c.bar.tray_pins, ["a", "b", "c"], "an existing pin moves");
+        c.bar.drop_tray("a", &TrayDrop::Before(None));
+        assert_eq!(c.bar.tray_pins, ["b", "c", "a"]);
+        let was = c.clone();
+        c.bar.drop_tray("c", &TrayDrop::Keep);
+        c.bar.drop_tray("c", &before("c"));
+        c.bar.drop_tray("x", &TrayDrop::Out);
+        assert_eq!(c, was);
+        c.bar.drop_tray("c", &TrayDrop::Out);
+        assert_eq!(c.bar.tray_pins, ["b", "a"]);
     }
     #[test]
     fn languages_round_trip() {

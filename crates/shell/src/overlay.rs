@@ -9,7 +9,8 @@ use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Edge, Island, TrayDrop};
+use smooth_core::layout::insert_index;
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -350,8 +351,8 @@ impl Overlay {
         let grown = panel.as_ref().and_then(|p| Some((grows_from(st, &p.what).filter(|i| own.order.contains(i))?, views::size(st, &sh, self.ctx, &p.what))));
         let mut places = layout::islands(st, &sh, &mut self.ctx, grown);
         // Adding a pin changes the width of the whole bar. Keep the switches under the pointer.
-        if matches!(panel.as_ref().map(|p| &p.what), Some(What::Quick(Quick::Tray))) {
-            let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == What::Quick(Quick::Tray));
+        if let Some(what @ What::Quick(Quick::Tray | Quick::Main)) = panel.as_ref().map(|p| &p.what) {
+            let old = self.surface(Slot::Bar(Island::Status)).filter(|s| s.what == *what);
             if let (Some(old), Some((_, new))) = (old, places.iter().find(|p| p.0 == Island::Status)) {
                 let dx = old.rect.x - new.x;
                 places.retain_mut(|(i, r)| {
@@ -699,6 +700,36 @@ impl Overlay {
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
         }?;
         Some(f(&cx, surface))
+    }
+    /// Where a tray icon dropped at this point would go. `from_bar`: it was dragged from the bar.
+    pub fn tray_drop(&self, st: &State, (x, y): (f32, f32), key: &str, from_bar: bool) -> TrayDrop {
+        let off = if from_bar { TrayDrop::Out } else { TrayDrop::Keep };
+        // Open panels do not count as the bar, even where they overlap it.
+        let covered = [&self.menu, &self.sheet, &self.pop].into_iter().flatten().chain(self.bar.iter().map(|b| &b.1).filter(|s| !matches!(s.what, What::Island(_)))).any(|s| s.rect.contains(x, y));
+        let strip = if self.ctx.edge == Edge::Bottom { y >= self.ctx.h - layout::STRIP } else { y <= layout::STRIP };
+        let islands = || self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| b.1.rect);
+        let (left, right) = islands().fold((f32::MAX, f32::MIN), |a, r| (a.0.min(r.x), a.1.max(r.right())));
+        if covered || !strip || x < left || x > right {
+            return off;
+        }
+        // The visible pins, without the dragged one.
+        let others: Vec<&String> = st.cfg.bar.tray_pins.iter().filter(|k| *k != key && st.tray.iter().any(|t| t.available() && t.pin_key == **k)).collect();
+        // An empty tray island has no width, so accept the whole bar.
+        if others.is_empty() {
+            return if from_bar { TrayDrop::Keep } else { TrayDrop::Before(None) };
+        }
+        let Some(tray) = self.surface(Slot::Bar(Island::Tray)).filter(|_| self.side.shows(Island::Tray)) else { return TrayDrop::Keep };
+        // Allow some space on both sides for dropping at the ends.
+        if x < tray.rect.x - 12.0 || x > tray.rect.right() + 12.0 {
+            return TrayDrop::Keep;
+        }
+        let shown: Vec<(&str, f32)> = tray.page.out.spots.iter().filter_map(|s| Some((s.tray.as_deref()?, s.r.cx() + tray.rect.x))).collect();
+        let centres: Vec<f32> = shown.iter().map(|s| s.1).collect();
+        let slots = views::bar::tray_slots(self.ctx);
+        // With more pins than places, the last one belongs to the number of the others.
+        let last = if others.len() + 1 > slots { slots - 2 } else { others.len() };
+        let to = insert_index(&centres, shown.iter().position(|s| s.0 == key), x).min(last);
+        TrayDrop::Before(others.get(to).map(|k| (*k).clone()))
     }
     /// What is at a point, from the top layer down.
     pub fn hit(&self, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {

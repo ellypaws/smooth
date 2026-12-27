@@ -431,6 +431,7 @@ impl App {
 
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
+        self.check_tray_drag();
         if self.dirty != 0 {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
@@ -1276,6 +1277,7 @@ impl App {
         let settings = self.shown.settings().cloned();
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
+        self.st.tray_drag = None;
         self.gfx.recover();
         if self.build().is_ok() {
             if self.failed >= GIVE_BACK {
@@ -1792,6 +1794,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.shut() else { return };
+        (self.st.tray_pointed, self.st.tray_focused) = (None, None);
         if p.what == What::Switcher {
             self.clear_switch();
         }

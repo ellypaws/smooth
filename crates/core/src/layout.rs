@@ -114,6 +114,15 @@ pub fn drop_index(centres: &[f32], from: usize, x: f32) -> usize {
     i
 }
 
+/// Where a dragged thing would stand in a row of things with these centres. `from`: its place,
+/// if it is one of them already.
+pub fn insert_index(centres: &[f32], from: Option<usize>, x: f32) -> usize {
+    match from {
+        Some(from) => drop_index(centres, from, x),
+        None => centres.iter().filter(|c| **c < x).count(),
+    }
+}
+
 pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
     if from != to && from < v.len() && to < v.len() {
         let x = v.remove(from);
@@ -237,6 +246,16 @@ mod tests {
         let mut v = vec![1, 2, 3, 4];
         move_item(&mut v, 0, 2);
         assert_eq!(v, [2, 3, 1, 4]);
+    }
+    #[test]
+    fn a_newcomer_goes_between_the_centres() {
+        let c = [20.0, 60.0, 100.0];
+        assert_eq!(insert_index(&c, None, 5.0), 0);
+        assert_eq!(insert_index(&c, None, 61.0), 2);
+        assert_eq!(insert_index(&c, None, 500.0), 3);
+        assert_eq!(insert_index(&[], None, 5.0), 0);
+        assert_eq!(insert_index(&c, Some(1), 99.0), 1);
+        assert_eq!(insert_index(&c, Some(1), 101.0), 2);
     }
     #[test]
     fn input_bounds_tightly_wraps_active_regions() {

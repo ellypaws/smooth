@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
+use smooth_core::config::{Ai, Count, Detail, DiskShows, Island, TrayDrop};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
@@ -235,20 +235,36 @@ pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
     }
 }
 
-fn pinned_tray(st: &State) -> impl Iterator<Item = usize> + '_ {
-    st.cfg.bar.tray_pins.iter().filter_map(|key| st.tray.iter().position(|t| t.available() && t.pin_key == *key))
+/// The icons on the bar, in order; while one is dragged, as they would be after letting go.
+fn pinned_tray(st: &State) -> Vec<usize> {
+    st.bar_shown().tray_pins.iter().filter_map(|key| st.tray.iter().position(|t| t.available() && t.pin_key == *key)).collect()
+}
+
+/// How many places the bar of a screen has for pinned icons.
+pub fn tray_slots(ctx: Ctx) -> usize {
+    ((ctx.w * 0.18 / 32.0) as usize).max(2)
 }
 
 fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
-    let pins: Vec<_> = pinned_tray(st).collect();
+    let pins = pinned_tray(st);
     if pins.is_empty() {
         return;
     }
-    let slots = ((ctx.w * 0.18 / 32.0) as usize).max(2);
+    let slots = tray_slots(ctx);
     let visible = if pins.len() > slots { slots - 1 } else { pins.len() };
     f.gap(5.0);
     for &i in &pins[..visible] {
-        f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
+        f.add(32.0, |ui, r| {
+            let q = r.center(32.0, 32.0);
+            let key = &ui.st.tray[i].pin_key;
+            if ui.st.tray_drag.as_ref().is_some_and(|d| d.key == *key && (d.from_bar || d.to != TrayDrop::Keep)) {
+                // Mark the slot the dragged icon would take.
+                ui.p.fill(q.inset(3.0, 3.0), 9.0, ui.c.track);
+                super::quick::tray_spot(ui, i, q);
+            } else {
+                super::quick::tray_icon(ui, i, q);
+            }
+        });
     }
     if visible < pins.len() {
         f.add(36.0, |ui, r| {
