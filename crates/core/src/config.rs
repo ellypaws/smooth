@@ -186,6 +186,10 @@ pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
     pub all_screens: bool,
+    /// Overrides keyed by the display interface, so rearranging screens keeps their settings.
+    pub screens: BTreeMap<String, ScreenBar>,
+    /// Overrides for all screens except the main one.
+    pub others: ScreenBar,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
     /// Open panels beside the bar without moving its islands.
@@ -208,7 +212,106 @@ pub struct Bar {
     pub tray_pins: Vec<String>,
 }
 
+/// Which screens a setting applies to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    /// The shared settings, used where nothing overrides them.
+    #[default]
+    All,
+    /// All screens except the main one.
+    Others,
+    /// One screen, by its key.
+    Screen(String),
+}
+
+/// Missing values follow the shared settings, including subsequent changes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenBar {
+    pub edge: Option<Edge>,
+    pub islands: Option<Vec<Island>>,
+}
+
+fn show(islands: &mut Vec<Island>, i: Island, on: bool) {
+    if !on {
+        islands.retain(|x| *x != i);
+    } else if !islands.contains(&i) {
+        islands.push(i);
+    }
+}
+
 impl Bar {
+    /// A screen asks its own settings first, then, unless it is the main one, those of the others.
+    fn of<T>(&self, key: &str, main: bool, get: impl Fn(&ScreenBar) -> Option<T>) -> Option<T> {
+        self.screens.get(key).and_then(&get).or_else(|| if main { None } else { get(&self.others) })
+    }
+    pub fn edge_on(&self, key: &str, main: bool) -> Edge {
+        self.of(key, main, |s| s.edge).unwrap_or(self.edge)
+    }
+    pub fn islands_on(&self, key: &str, main: bool) -> Vec<Island> {
+        self.of(key, main, |s| s.islands.clone()).unwrap_or_else(|| self.order.clone())
+    }
+    /// What a scope gets without its own settings.
+    pub fn without_own(&self, scope: &Scope, main_key: &str) -> (Edge, Vec<Island>) {
+        match scope {
+            Scope::Screen(key) if key != main_key => (self.edge_on("", false), self.islands_on("", false)),
+            _ => (self.edge, self.order.clone()),
+        }
+    }
+    /// A choice for several screens replaces what each of them had.
+    pub fn set_edge(&mut self, edge: Edge, scope: &Scope, main_key: &str) {
+        match scope {
+            Scope::All => (self.edge, self.others.edge) = (edge, None),
+            Scope::Others => self.others.edge = Some(edge),
+            Scope::Screen(key) => self.screens.entry(key.clone()).or_default().edge = Some(edge),
+        }
+        for (_, s) in self.screens.iter_mut().filter(|s| *scope == Scope::All || *scope == Scope::Others && s.0 != main_key) {
+            s.edge = None;
+        }
+        self.tidy(main_key);
+    }
+    pub fn show_island(&mut self, i: Island, on: bool, scope: &Scope, main_key: &str) {
+        match scope {
+            Scope::All => {
+                show(&mut self.order, i, on);
+                self.others.islands.iter_mut().for_each(|x| show(x, i, on));
+            }
+            Scope::Others => {
+                let mut list = self.islands_on("", false);
+                show(&mut list, i, on);
+                self.others.islands = Some(list);
+            }
+            Scope::Screen(key) => {
+                let mut list = self.islands_on(key, key == main_key);
+                show(&mut list, i, on);
+                self.screens.entry(key.clone()).or_default().islands = Some(list);
+            }
+        }
+        for (_, s) in self.screens.iter_mut().filter(|s| *scope == Scope::All || *scope == Scope::Others && s.0 != main_key) {
+            s.islands.iter_mut().for_each(|x| show(x, i, on));
+        }
+        self.tidy(main_key);
+    }
+    /// Change the order on the screens that share a list with this one.
+    pub fn arrange(&mut self, order: Vec<Island>, key: &str, main: bool) {
+        match self.screens.get_mut(key).and_then(|s| s.islands.as_mut()).or(self.others.islands.as_mut().filter(|_| !main)) {
+            Some(own) => *own = order,
+            None => self.order = order,
+        }
+    }
+    /// Forget settings that are the same as without them, so that they follow the others again.
+    fn tidy(&mut self, main_key: &str) {
+        self.others.edge = self.others.edge.filter(|e| *e != self.edge);
+        self.others.islands = self.others.islands.take().filter(|i| *i != self.order);
+        let (main, rest) = (self.without_own(&Scope::All, main_key), self.without_own(&Scope::Screen(String::new()), main_key));
+        for (key, s) in &mut self.screens {
+            let (edge, order) = if key == main_key { &main } else { &rest };
+            s.edge = s.edge.filter(|e| e != edge);
+            s.islands = s.islands.take().filter(|i| i != order);
+        }
+        self.screens.retain(|_, s| *s != ScreenBar::default());
+    }
+
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -342,6 +445,8 @@ impl Default for Bar {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
+            screens: BTreeMap::new(),
+            others: ScreenBar::default(),
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
@@ -455,6 +560,14 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
+        for s in self.bar.screens.values_mut().chain([&mut self.bar.others]) {
+            // The pill and the clock are optional on individual screens.
+            if let Some(own) = &mut s.islands {
+                let mut seen = std::collections::HashSet::new();
+                own.retain(|i| seen.insert(*i));
+                show(own, Island::Apps, true);
+            }
+        }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -488,6 +601,40 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn a_screen_asks_its_own_settings_then_those_of_the_others() {
+        let mut c = Config::parse("[bar]\nedge = 'bottom'\n[bar.others]\nedge = 'top'\nislands = ['status', 'status']\n[bar.screens.desk]\nedge = 'top'");
+        assert_eq!(["desk", "tv"].map(|k| c.bar.edge_on(k, k == "desk")), [Edge::Top; 2]);
+        assert_eq!(c.bar.edge_on("", true), Edge::Bottom);
+        assert_eq!(c.bar.islands_on("tv", false), [Island::Status, Island::Apps], "apps are always kept");
+        assert!(c.bar.islands_on("desk", true).contains(&Island::Pill));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        c.bar.arrange(vec![Island::Apps, Island::Status], "tv", false);
+        assert_eq!(c.bar.islands_on("new", false), [Island::Apps, Island::Status], "screens with the same list move together");
+        assert_eq!(c.bar.order, Bar::default().order);
+    }
+
+    #[test]
+    fn a_choice_reaches_exactly_the_screens_it_was_made_for() {
+        let edges = |b: &Bar| ["desk", "tv", "new"].map(|k| b.edge_on(k, k == "desk") == Edge::Top);
+        let cpu = |b: &Bar| ["desk", "tv", "new"].map(|k| b.islands_on(k, k == "desk").contains(&Island::Cpu));
+        let (tv, desk) = (Scope::Screen("tv".into()), Scope::Screen("desk".into()));
+        let mut b = Bar::default();
+        for (scope, want) in [(&tv, [false, true, false]), (&desk, [true, true, false]), (&Scope::Others, [true; 3])] {
+            b.set_edge(Edge::Top, scope, "desk");
+            b.show_island(Island::Cpu, false, scope, "desk");
+            assert_eq!((edges(&b), cpu(&b)), (want, want.map(|x| !x)), "{scope:?}");
+        }
+        b.show_island(Island::Cpu, true, &tv, "desk");
+        b.set_edge(Edge::Bottom, &tv, "desk");
+        assert_eq!((edges(&b), cpu(&b)), ([true, false, true], [false, true, false]));
+        // For all screens means all of them, and nothing is left that differs.
+        b.set_edge(Edge::Bottom, &Scope::All, "desk");
+        b.show_island(Island::Cpu, false, &Scope::All, "desk");
+        assert_eq!((edges(&b), cpu(&b)), ([false; 3], [false; 3]));
+        assert!(b.screens.is_empty() && b.others == ScreenBar::default(), "{b:?}");
     }
 
     #[test]

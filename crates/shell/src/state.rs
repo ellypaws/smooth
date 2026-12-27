@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, Island, Scope};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -59,6 +59,8 @@ pub enum Quick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
+    /// The menu of the bar, opened on an island.
+    Island(Island),
     App(String),
     StartApp(String),
     /// Asks first: many uninstallers do not.
@@ -78,6 +80,7 @@ pub enum Page {
     General,
     Look,
     Bar,
+    Screens,
     Home,
     Search,
     Alerts,
@@ -88,7 +91,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Screens, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -224,6 +227,10 @@ pub enum Act {
     Copy(String),
     Town(Town),
     Set(Change),
+    /// Show or fold the other ways to hide an island in its menu.
+    MoreHiding,
+    /// Show the settings of these screens.
+    Scope(Scope),
     Autostart(bool),
     Claude(Claude),
     /// Ask for a new version now.
@@ -397,6 +404,8 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
+    /// The open menu shows every way to hide its island.
+    pub more_hiding: bool,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -432,6 +441,10 @@ pub struct State {
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
+    /// The screens with a bar.
+    pub displays: Vec<os::util::Monitor>,
+    /// The screens selected on the Screens page.
+    pub scope: Scope,
     pub claude_ready: bool,
     pub autostart: bool,
 }
@@ -483,6 +496,7 @@ impl State {
             shot: None,
             volume_until: None,
             tray: vec![],
+            more_hiding: false,
             weather: None,
             towns: vec![],
             events: vec![],
@@ -512,6 +526,8 @@ impl State {
             switch: vec![],
             monitor: 0,
             main: 0,
+            displays: vec![],
+            scope: Scope::All,
             claude_ready: false,
             autostart: false,
         }
@@ -569,6 +585,31 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
+    /// The settings key of a screen, and whether it is the main one.
+    pub fn display(&self, monitor: isize) -> (&str, bool) {
+        self.displays.iter().find(|m| m.id == monitor).map_or(("", true), |m| (&m.key, m.primary))
+    }
+    pub fn islands_on(&self, monitor: isize) -> Vec<Island> {
+        let (key, main) = self.display(monitor);
+        self.cfg.bar.islands_on(key, main)
+    }
+    /// Is this one of the screens selected on the Screens page?
+    pub fn selected_screen(&self, m: &os::util::Monitor) -> bool {
+        match &self.scope {
+            Scope::All => true,
+            Scope::Others => !m.primary,
+            Scope::Screen(key) => *key == m.key,
+        }
+    }
+    /// The settings key of the main screen.
+    pub fn main_key(&self) -> String {
+        self.displays.iter().find(|m| m.primary).map_or(String::new(), |m| m.key.clone())
+    }
+    /// Is this island on any bar?
+    pub fn has_island(&self, i: Island) -> bool {
+        self.displays.is_empty() && self.cfg.bar.order.contains(&i) || self.displays.iter().any(|m| self.cfg.bar.islands_on(&m.key, m.primary).contains(&i))
+    }
+
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
         let b = &self.cfg.bar;

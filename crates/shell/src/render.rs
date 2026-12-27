@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Island, Scope};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -87,6 +87,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
+        "settings-screens" => {
+            for (id, x, y, w, h) in [(1, 640, 0, 2560, 1440), (2, 0, 1440, 1920, 1080), (3, 1920, 1440, 1920, 1080)] {
+                st.displays.push(os::util::Monitor { id, key: id.to_string(), name: format!("DISPLAY{id}"), x, y, w, h, scale: 1.0, primary: id == 1 });
+            }
+            st.cfg.bar.set_edge(smooth_core::config::Edge::Top, &Scope::Screen("1".into()), "1");
+            for i in [Island::Cpu, Island::Memory] {
+                st.cfg.bar.show_island(i, false, &Scope::Screen("2".into()), "1");
+            }
+            st.scope = Scope::Screen("2".into());
+            What::Settings(Page::Screens)
+        }
         "bar" => return Some(vec![]),
         "home" => What::Home,
         "month" => {
@@ -313,7 +324,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = Ctx { edge: Default::default(), apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -451,7 +462,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { edge: Default::default(), apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {

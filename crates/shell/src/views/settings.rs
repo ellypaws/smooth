@@ -9,6 +9,7 @@ use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
+use smooth_platform::util::Monitor;
 use std::rc::Rc;
 
 pub const W: f32 = 880.0;
@@ -22,6 +23,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
         Page::Bar => (g::APPS, tr("Bar")),
+        Page::Screens => (g::SCREEN, tr("Screens")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
@@ -119,23 +121,33 @@ impl List<'_, '_, '_> {
     fn toggle(&mut self, title: &str, sub: &str, on: bool, f: fn(&mut Config)) {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
     }
-    fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) {
-        if let Some(r) = self.card(title, sub, 44.0) {
-            self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
-        }
+    /// Returns where the switch is.
+    fn switch(&mut self, title: &str, sub: &str, on: bool, act: Act) -> Option<Rect> {
+        let r = self.card(title, sub, 44.0)?;
+        self.ui.toggle(r, ROW_PAD, ROW_RADIUS, on, title, act);
+        Some(rect(r.right() - ROW_PAD - 42.0, r.y, 42.0, r.h))
+    }
+    /// A button next to a control that goes back to the shared setting.
+    fn undo(&mut self, control: Option<Rect>, act: Act) {
+        let Some(r) = control else { return };
+        let r = rect(r.x - 36.0, r.cy() - 14.0, 28.0, 28.0);
+        self.ui.p.icon(g::UNDO, r, 13.0, self.ui.c.accent);
+        self.ui.spot(r, tr("Use the shared setting"), 14.0, act).tip = Some(tr("Use the shared setting").into());
     }
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         self.choose(title, sub, &items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect::<Vec<_>>());
     }
-    fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
+    /// Returns where the choices are.
+    fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) -> Option<Rect> {
         let w = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
         let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
-        let Some(q) = self.row(title, sub, w) else { return };
+        let q = self.row(title, sub, w)?;
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let from = self.ui.out.spots.len();
         self.ui.segments(r, items);
         // Whoever cannot see the row hears which one it is.
         self.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = title.into());
+        Some(r)
     }
     /// A choice among many, which opens as a menu under the pointer.
     fn select(&mut self, title: &str, sub: &str, label: &str, widest: f32, menu: Menu) {
@@ -195,6 +207,93 @@ pub fn island_name(i: Island) -> &'static str {
     }
 }
 
+fn screen_name(m: &Monitor) -> String {
+    let number = m.name.trim_start_matches(|c: char| !c.is_ascii_digit());
+    (if m.primary { tr("Main screen {}") } else { tr("Screen {}") }).replace("{}", number)
+}
+
+/// A small picture of the screens as they stand on the desk, with their bars. A click chooses one.
+fn picture(l: &mut List) {
+    const H: f32 = 132.0;
+    let a = l.a.cut_top(H + 22.0);
+    let st = l.ui.st;
+    if l.dry || st.displays.is_empty() {
+        return;
+    }
+    let part = |f: fn(&Monitor) -> i32, g: fn(i32, i32) -> i32| st.displays.iter().map(f).reduce(g).unwrap() as f32;
+    let (x, y) = (part(|m| m.x, i32::min), part(|m| m.y, i32::min));
+    let (w, h) = (part(|m| m.x + m.w, i32::max) - x, part(|m| m.y + m.h, i32::max) - y);
+    let k = (H / h).min((a.w - 20.0) / w);
+    let (left, top) = (a.cx() - w * k / 2.0, a.cy() - h * k / 2.0);
+    let c = l.ui.c;
+    for m in &st.displays {
+        let r = rect(left + (m.x as f32 - x) * k, top + (m.y as f32 - y) * k, m.w as f32 * k, m.h as f32 * k).inset(3.0, 3.0);
+        let on = st.selected_screen(m);
+        l.ui.p.fill_gradient(r, 8.0, &[(0.0, c.accent.alpha(0.42)), (1.0, c.accent.alpha(0.16))], false);
+        l.ui.p.stroke(r, 8.0, if on { 2.0 } else { 1.0 }, if on { c.accent } else { c.line });
+        let name = screen_name(m);
+        l.ui.center(name.rsplit(' ').next().unwrap_or(""), r, 17.0, 600, c.text);
+        let size = m.scale * st.cfg.general.size.factor();
+        let mut ctx = Ctx { edge: st.cfg.bar.edge_on(&m.key, m.primary), apps: 0, monitor: m.id, w: m.w as f32 / size, h: m.h as f32 / size };
+        let (kx, y) = ((r.w - 10.0) / ctx.w, if ctx.edge == Edge::Bottom { r.bottom() - 9.0 } else { r.y + 4.0 });
+        for (_, i) in crate::layout::islands(st, l.ui.p.shared(), &mut ctx, None) {
+            l.ui.p.fill(rect(r.x + 5.0 + i.x * kx, y, (i.w * kx - 1.0).max(3.0), 5.0), 2.5, c.text.alpha(0.85));
+        }
+        l.ui.spot(r, &name, 8.0, Act::Scope(Scope::Screen(m.key.clone()))).role = Role::Radio(on);
+    }
+}
+
+fn screens(l: &mut List) {
+    let st = l.ui.st;
+    let bar = &st.cfg.bar;
+    l.toggle(tr("On every screen"), "", bar.all_screens, |c| c.bar.all_screens ^= true);
+    if !bar.all_screens {
+        return;
+    }
+    picture(l);
+    // A screen that was unplugged can no longer be chosen.
+    let one = st.displays.iter().find(|m| st.scope == Scope::Screen(m.key.clone()));
+    let scope = if one.is_none() && matches!(st.scope, Scope::Screen(_)) { Scope::All } else { st.scope.clone() };
+    let groups = [(tr("All screens"), Scope::All), (tr("All except the main one"), Scope::Others)];
+    let (name, about) = match (one, &scope) {
+        (Some(m), _) => (screen_name(m), format!("{} × {}", m.w, m.h)),
+        (None, Scope::Others) => (groups[1].0.into(), String::new()),
+        _ => (groups[0].0.into(), String::new()),
+    };
+    l.choose(&name, &about, &groups.map(|(n, s)| (n.into(), s == scope, Act::Scope(s))));
+
+    let main_key = st.main_key();
+    let chosen: Vec<_> = st.displays.iter().filter(|m| one.map_or(scope == Scope::All || !m.primary, |o| o.key == m.key)).collect();
+    let (edge, islands) = bar.without_own(&scope, &main_key);
+    let shared = scope == Scope::All;
+    let to_edge = |e: Edge| {
+        let (scope, key) = (scope.clone(), main_key.clone());
+        Act::Set(Rc::new(move |c| c.bar.set_edge(e, &scope, &key)))
+    };
+    let at = |e: Edge| chosen.iter().all(|m| bar.edge_on(&m.key, m.primary) == e);
+    let ctl = l.choose(tr("Place on the screen"), "", &[(tr("Bottom").into(), at(Edge::Bottom), to_edge(Edge::Bottom)), (tr("Top").into(), at(Edge::Top), to_edge(Edge::Top))]);
+    if !shared && !at(edge) {
+        l.undo(ctl, to_edge(edge));
+    }
+    l.section(tr("Islands"));
+    for i in Island::ALL.iter().copied().filter(|i| *i != Island::Apps) {
+        // The clock and the pill stay on the main screen.
+        if i.fixed() && chosen.iter().any(|m| m.primary) {
+            continue;
+        }
+        let shown = chosen.iter().filter(|m| bar.islands_on(&m.key, m.primary).contains(&i)).count();
+        let turn = |on: bool| {
+            let (scope, key) = (scope.clone(), main_key.clone());
+            Act::Set(Rc::new(move |c| c.bar.show_island(i, on, &scope, &key)))
+        };
+        let on = shown > 0 && shown == chosen.len();
+        let ctl = l.switch(island_name(i), if shown > 0 && !on { tr("On some screens") } else { "" }, on, turn(!on));
+        if !shared && on != islands.contains(&i) {
+            l.undo(ctl, turn(islands.contains(&i)));
+        }
+    }
+}
+
 fn rows(l: &mut List, p: Page) {
     let st = l.ui.st;
     let cfg = &st.cfg;
@@ -237,9 +336,15 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
         }
+        Page::Screens => screens(l),
         Page::Bar => {
             l.section(tr("Position"));
-            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            let key = st.main_key();
+            let place = |e: Edge| {
+                let key = key.clone();
+                Rc::new(move |c: &mut Config| c.bar.set_edge(e, &Scope::All, &key)) as Change
+            };
+            l.pick(tr("Place on the screen"), "", &[(tr("Bottom"), cfg.bar.edge == Edge::Bottom, place(Edge::Bottom)), (tr("Top"), cfg.bar.edge == Edge::Top, place(Edge::Top))]);
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {
                 l.pick(
@@ -264,7 +369,8 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                let key = key.clone();
+                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| c.bar.show_island(i, !on, &Scope::All, &key))));
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));

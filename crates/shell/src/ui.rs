@@ -3,6 +3,7 @@
 use crate::state::*;
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
+use smooth_core::config::Edge;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
@@ -39,6 +40,7 @@ pub mod g {
     pub const LEFT: char = '\u{E76B}';
     pub const DOWN: char = '\u{E70D}';
     pub const UP: char = '\u{E70E}';
+    pub const UNDO: char = '\u{E7A7}';
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FILE: char = '\u{E8A5}';
@@ -186,6 +188,8 @@ pub struct Ctx {
     /// How many app buttons fit in the bar.
     pub apps: usize,
     pub monitor: isize,
+    /// The screen edge the bar is on.
+    pub edge: Edge,
     pub w: f32,
     pub h: f32,
 }

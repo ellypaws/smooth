@@ -3,6 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_core::config::{Island, Scope};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -13,9 +14,12 @@ struct Item {
     label: String,
     act: Act,
     bad: bool,
+    /// Has a button that shows the other ways to hide.
+    more: bool,
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
+const MORE: f32 = 32.0;
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
 /// Leaves the place of the icon empty.
@@ -29,9 +33,30 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
+/// The ways to hide an island from the menu of one screen. Only those with a different result are offered.
+fn hiding(st: &State, monitor: isize, island: Island) -> Vec<(&'static str, Scope)> {
+    let (key, main) = st.display(monitor);
+    let on: Vec<_> = st.displays.iter().filter(|m| st.cfg.bar.islands_on(&m.key, m.primary).contains(&island)).collect();
+    // The clock and the pill stay on the main screen, the apps on every screen.
+    let own = !island.fixed();
+    if island == Island::Apps || main && !own {
+        return vec![];
+    }
+    if st.displays.len() < 2 {
+        return if own { vec![(tr("Hide from the bar"), Scope::All)] } else { vec![] };
+    }
+    let mut v = vec![(tr("Hide on this screen"), Scope::Screen(key.into()))];
+    if !main && on.len() > 2 && on.iter().any(|m| m.primary) {
+        v.push((tr("Show on the main screen only"), Scope::Others));
+    }
+    if own && on.len() > 1 {
+        v.push((tr("Hide on every screen"), Scope::All));
+    }
+    v
+}
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, more: false });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, more: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -80,11 +105,35 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, more: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
+        }
+        Menu::Island(island) => {
+            let island = *island;
+            let main_key = st.main_key();
+            let mut v: Vec<_> = hiding(st, monitor, island)
+                .into_iter()
+                .map(|(label, scope)| {
+                    let main_key = main_key.clone();
+                    i(g::HIDE, label, Act::Set(std::rc::Rc::new(move |c| c.bar.show_island(island, false, &scope, &main_key))))
+                })
+                .collect();
+            if v.len() > 1 {
+                if let Some(first) = &mut v[0] {
+                    first.more = true;
+                }
+                if !st.more_hiding {
+                    v.truncate(1);
+                }
+            }
+            if !v.is_empty() {
+                v.push(None);
+            }
+            v.extend(items(st, monitor, &Menu::Bar));
+            v
         }
         Menu::Bar => {
             let mut v = vec![];
@@ -161,7 +210,8 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
-    let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
+    let w =
+        v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 } + if i.more { MORE } else { 0.0 });
     let w = w.fold(120.0, f32::max).min(320.0);
     (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
 }
@@ -175,7 +225,12 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.p.fill(rect(r.x + 8.0, r.cy() - 0.5, r.w - 16.0, 1.0), 0.0, c.line);
             continue;
         };
-        let r = a.cut_top(ROW);
+        let mut r = a.cut_top(ROW);
+        if i.more {
+            let q = r.cut_right(MORE);
+            ui.p.icon(if ui.st.more_hiding { g::UP } else { g::DOWN }, q, 11.0, c.dim);
+            ui.spot(q, tr("More ways to hide"), 11.0, Act::MoreHiding);
+        }
         if i.glyph == QUESTION {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
