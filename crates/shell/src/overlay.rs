@@ -107,9 +107,34 @@ impl Side {
     }
 }
 
+impl Shown {
+    /// Whether hover previews and dragging on the bar are allowed. Open settings do not block them.
+    pub fn free(&self) -> bool {
+        self.panel.as_ref().is_none_or(|p| matches!(p.what, What::Settings(_)))
+    }
+    /// Open a panel. Open settings are kept.
+    pub fn open(&mut self, p: Panel) {
+        if matches!(p.what, What::Settings(_)) {
+            self.kept = None;
+        } else if self.panel.is_some() && self.free() {
+            self.kept = self.panel.take();
+        }
+        self.panel = Some(p);
+    }
+    /// Close the panel and return to the settings if they were open.
+    pub fn shut(&mut self) -> Option<Panel> {
+        std::mem::replace(&mut self.panel, self.kept.take())
+    }
+    pub fn settings(&self) -> Option<&Panel> {
+        self.kept.as_ref().or(self.panel.as_ref().filter(|p| matches!(p.what, What::Settings(_))))
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Shown {
     pub panel: Option<Panel>,
+    /// The settings, while another panel is open.
+    pub kept: Option<Panel>,
     pub menu: Option<Panel>,
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
@@ -418,7 +443,12 @@ impl Overlay {
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
-        let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
+        let slots = [
+            (&mut self.pop, floating(&panel, false), edge),
+            (&mut self.sheet, floating(&panel, true).or_else(|| mine(&shown.kept)), (0.5, 0.5)),
+            (&mut self.menu, menu, (0.0, 0.0)),
+            (&mut self.tip, tip, edge),
+        ];
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
@@ -997,6 +1027,25 @@ mod tests {
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
             assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
         }
+    }
+    #[test]
+    fn the_settings_outlast_other_panels() {
+        let panel = |what| Panel { what, monitor: 1, from: Rect::default() };
+        let mut s = Shown::default();
+        s.open(panel(What::Settings(Page::Bar)));
+        assert!(s.free());
+        for what in [What::Start, What::Home, What::Switcher] {
+            s.open(panel(what));
+            assert!(!s.free() && s.settings().is_some());
+        }
+        assert_eq!(s.shut().unwrap().what, What::Switcher);
+        assert_eq!(s.panel.as_ref().unwrap().what, What::Settings(Page::Bar));
+        // Switching pages does not open a second window.
+        s.open(panel(What::Start));
+        s.open(panel(What::Settings(Page::Look)));
+        assert!(s.kept.is_none());
+        assert_eq!(s.shut().unwrap().what, What::Settings(Page::Look));
+        assert!(s.panel.is_none() && s.free() && s.settings().is_none());
     }
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {
