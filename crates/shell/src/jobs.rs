@@ -65,6 +65,8 @@ pub enum Msg {
     Agents(Option<Vec<Agent>>),
     /// The desktop picture of every screen, the accent colour of the main one, and blurred pictures for the glass.
     Wallpaper(Vec<(isize, Pixels)>, Option<Color>, Vec<(isize, Pixels)>),
+    /// The wallpaper may have changed.
+    DesktopChanged,
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.

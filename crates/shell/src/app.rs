@@ -357,6 +357,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
+        os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -1169,6 +1170,7 @@ impl App {
                     self.dirty |= topic::WALL;
                 }
             }
+            Msg::DesktopChanged => self.wallpaper(),
             Msg::Wallpapers(v) => {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
