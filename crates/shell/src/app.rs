@@ -120,6 +120,15 @@ struct Passing {
     known: Vec<isize>,
 }
 
+/// Replace the pictures of the screens. Returns whether any of them changed.
+fn replace_pictures(have: &mut HashMap<isize, Rc<Bitmap>>, new: Vec<(isize, os::image::Pixels)>) -> bool {
+    let same = new.len() == have.len() && new.iter().all(|(id, p)| have.get(id).is_some_and(|b| (b.w, b.h) == (p.w, p.h) && b.bgra == p.bgra));
+    if !same {
+        *have = new.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+    }
+    !same
+}
+
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
     pub media: Sender<media::Cmd>,
@@ -348,6 +357,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
+        os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -1148,17 +1158,19 @@ impl App {
                 }
             }
             Msg::Wallpaper(small, accent, blurred) => {
-                st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
-                self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+                let other = replace_pictures(&mut st.desktops, small);
+                let glass = replace_pictures(&mut self.walls, blurred);
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
-                let glass = !self.walls.is_empty();
                 if accent != st.accent || glass {
                     st.accent = accent;
                     self.look();
                     self.restyle();
                 }
-                self.dirty |= topic::WALL;
+                if other {
+                    self.dirty |= topic::WALL;
+                }
             }
+            Msg::DesktopChanged => self.wallpaper(),
             Msg::Wallpapers(v) => {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
@@ -1216,9 +1228,11 @@ impl App {
         self.dirty = topic::ALL;
     }
     pub fn wallpaper(&self) {
-        let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
-        let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, v);
+        let glass = self.wallpaper_glass();
+        // The accent colour needs the main screen only.
+        let n = if glass || self.st.cfg.bar.order.contains(&Island::Wallpaper) { self.screens.len() } else { 1 };
+        let v = self.screens.iter().take(n).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
+        jobs::wallpaper(&self.link, v, glass);
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -2182,6 +2196,9 @@ impl App {
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
         }
+        if now.bar.order.contains(&Island::Wallpaper) && !was.bar.order.contains(&Island::Wallpaper) {
+            self.wallpaper();
+        }
         self.dirty = topic::ALL;
     }
 
@@ -2264,6 +2281,19 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_screen_has_its_own_wallpaper() {
+        let picture = |c: u8| os::image::Pixels { w: 1, h: 1, bgra: vec![c, c, c, 255] };
+        let mut have = HashMap::new();
+        assert!(replace_pictures(&mut have, vec![(1, picture(10)), (2, picture(20))]));
+        assert_eq!((have[&1].bgra[0], have[&2].bgra[0]), (10, 20));
+        assert!(!replace_pictures(&mut have, vec![(1, picture(10)), (2, picture(20))]), "nothing to draw again");
+        // A slideshow changes one of them, then a screen is unplugged.
+        assert!(replace_pictures(&mut have, vec![(1, picture(10)), (2, picture(30))]));
+        assert_eq!((have[&1].bgra[0], have[&2].bgra[0]), (10, 30));
+        assert!(replace_pictures(&mut have, vec![(1, picture(10))]) && !have.contains_key(&2));
+    }
 
     #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {
