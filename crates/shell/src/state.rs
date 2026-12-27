@@ -65,6 +65,8 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// The one of the wallpaper island, with the menu of the bar below.
+    Wallpaper,
     Power,
     /// The languages to choose from.
     Language,

@@ -3,6 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_core::config::Island;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -100,6 +101,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 None,
                 i(g::CLOSE, tr("Quit"), Act::Quit),
             ]);
+            v
+        }
+        Menu::Wallpaper => {
+            let mut v = vec![i(g::PICTURE, tr("Choose a wallpaper"), Act::Open(What::Widget(Island::Wallpaper))), i(g::SCREEN, tr("Show the desktop"), Act::ShowDesktop), None];
+            v.extend(items(st, monitor, &Menu::Bar));
             v
         }
         Menu::Language => {
