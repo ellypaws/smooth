@@ -135,6 +135,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Wallpaper => {
+            let mut v = vec![i(g::PICTURE, tr("Choose a wallpaper"), Act::Open(What::Widget(Island::Wallpaper))), i(g::SCREEN, tr("Show the desktop"), Act::ShowDesktop), None];
+            v.extend(items(st, monitor, &Menu::Island(Island::Wallpaper)));
+            v
+        }
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {

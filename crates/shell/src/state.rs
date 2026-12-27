@@ -44,6 +44,8 @@ pub enum What {
     Carried(isize),
     Menu(Menu),
     Tip(String),
+    /// A larger preview of this screen's wallpaper.
+    Peek,
     Settings(Page),
     Welcome(u8),
 }
@@ -68,6 +70,8 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// The one of the wallpaper island, with the menu of the bar below.
+    Wallpaper,
     Power,
     /// The languages to choose from.
     Language,
@@ -428,7 +432,8 @@ pub struct State {
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
-    pub wallpaper: Option<Rc<Bitmap>>,
+    /// A small picture of the desktop of each screen.
+    pub desktops: std::collections::HashMap<isize, Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
@@ -531,7 +536,7 @@ impl State {
             found: Default::default(),
             github: vec![],
             update: Update::default(),
-            wallpaper: None,
+            desktops: Default::default(),
             wallpapers: vec![],
             recent: vec![],
             timer: None,
