@@ -1228,8 +1228,11 @@ impl App {
         self.dirty = topic::ALL;
     }
     pub fn wallpaper(&self) {
-        let v = self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
-        jobs::wallpaper(&self.link, v, self.wallpaper_glass());
+        let glass = self.wallpaper_glass();
+        // The accent colour needs the main screen only.
+        let n = if glass || self.st.cfg.bar.order.contains(&Island::Wallpaper) { self.screens.len() } else { 1 };
+        let v = self.screens.iter().take(n).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
+        jobs::wallpaper(&self.link, v, glass);
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -2192,6 +2195,9 @@ impl App {
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
+        }
+        if now.bar.order.contains(&Island::Wallpaper) && !was.bar.order.contains(&Island::Wallpaper) {
+            self.wallpaper();
         }
         self.dirty = topic::ALL;
     }
