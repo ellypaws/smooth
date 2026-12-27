@@ -65,6 +65,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
+        What::Peek => tr("Wallpaper").into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -98,6 +99,7 @@ pub fn topics(w: &What) -> u32 {
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
+        What::Peek => WALL,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
@@ -170,10 +172,16 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Carried(_) => widgets::PREVIEW,
         What::Menu(m) => menu::size(st, sh, ctx, m),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
+        What::Peek => st.desktops.get(&ctx.monitor).map_or((0.0, 0.0), |b| {
+            let k = 320.0 / b.w.max(b.h) as f32;
+            ((b.w as f32 * k).round() + 2.0 * PEEK_RIM, (b.h as f32 * k).round() + 2.0 * PEEK_RIM)
+        }),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
     }
 }
+
+const PEEK_RIM: f32 = 6.0;
 
 /// Whether one simply takes the place of the other, as colours under a moving pointer do.
 pub fn flows(a: &What, b: &What) -> bool {
@@ -191,6 +199,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
+        What::Peek => 15.0,
         What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
         _ => 28.0,
     }
@@ -216,6 +225,11 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.fill(a.cut_left(16.0).center(16.0, 16.0), 5.0, c);
             }
             ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
+        }
+        What::Peek => {
+            if let Some(b) = ui.st.desktops.get(&ui.ctx.monitor) {
+                ui.p.image(b, ui.p.area().inset(PEEK_RIM, PEEK_RIM), 15.0 - PEEK_RIM, 1.0)
+            }
         }
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),

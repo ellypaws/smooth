@@ -327,6 +327,20 @@ impl App {
         if matches!(s.act, Act::Open(What::Shot)) && self.shown.panel.is_none() {
             return self.open_soft(What::Shot, mon, r);
         }
+        if slot == Slot::Bar(Island::Wallpaper) && self.is_island(n, slot) {
+            // Not while the wallpaper list is open.
+            if self.panel() == Some(&What::Widget(Island::Wallpaper)) {
+                return;
+            }
+            if self.st.desktops.contains_key(&mon) {
+                if self.soft {
+                    self.close(false);
+                }
+                self.shown.tip = Some(Panel { what: What::Peek, monitor: mon, from: r });
+                self.dirty |= topic::VIEW;
+                return;
+            }
+        }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
             if self.soft {
                 self.close(false);

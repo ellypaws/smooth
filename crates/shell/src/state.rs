@@ -43,6 +43,8 @@ pub enum What {
     Carried(isize),
     Menu(Menu),
     Tip(String),
+    /// A larger preview of this screen's wallpaper.
+    Peek,
     Settings(Page),
     Welcome(u8),
 }
