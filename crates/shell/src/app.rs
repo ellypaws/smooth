@@ -618,7 +618,7 @@ impl App {
                 }
             }
             Tick::Reveal => {
-                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
+                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.in_reach(s)) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
                 }
@@ -1566,6 +1566,10 @@ impl App {
     pub fn at_edge(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
     }
+    /// Close enough to the edge to call the bar back.
+    pub fn in_reach(&self, s: &Overlay) -> bool {
+        self.at_edge(s) || self.depth(s).is_some_and(|d| d as f32 <= self.st.cfg.bar.reach * s.scale)
+    }
     fn near(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) < 80.0 * s.scale)
     }
@@ -2181,6 +2185,11 @@ impl App {
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
+        }
+        if was.bar.reach != now.bar.reach {
+            for s in &mut self.screens {
+                s.mask(&self.st);
+            }
         }
         self.dirty = topic::ALL;
     }

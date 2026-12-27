@@ -191,6 +191,8 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
+    /// Distance from the screen edge that shows a hidden bar, in device-independent pixels.
+    pub reach: f32,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
@@ -225,6 +227,9 @@ impl Bar {
 impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+    pub const REACH_MIN: f32 = 2.0;
+    /// The height of the bar.
+    pub const REACH_MAX: f32 = 58.0;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -345,6 +350,7 @@ impl Default for Bar {
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
+            reach: Bar::REACH_MIN,
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
@@ -457,6 +463,7 @@ impl Config {
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.bar.reach = if self.bar.reach.is_finite() { self.bar.reach.clamp(Bar::REACH_MIN, Bar::REACH_MAX).round() } else { Bar::REACH_MIN };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -490,6 +497,13 @@ mod tests {
         assert!(!saved.bar.magnify);
     }
 
+    #[test]
+    fn the_touch_zone_stays_within_the_bar() {
+        assert_eq!(Config::parse("").bar.reach, Bar::REACH_MIN);
+        for (text, reach) in [("0", 2.0), ("24.4", 24.0), ("900", 58.0), ("nan", 2.0)] {
+            assert_eq!(Config::parse(&format!("[bar]\nreach = {text}")).bar.reach, reach, "{text}");
+        }
+    }
     #[test]
     fn round_trip() {
         let mut c = Config::default();
