@@ -43,10 +43,40 @@ pub fn to_show(windows: &[isize], active: isize) -> Option<isize> {
     windows.iter().find(|w| **w == active).or(windows.first()).copied()
 }
 
+/// Window `h` is in use now. `recent` are the windows by when they were used, the last one first.
+pub fn used(recent: &mut Vec<isize>, h: isize) {
+    if recent.first() != Some(&h) {
+        recent.retain(|w| *w != h);
+        recent.insert(0, h);
+    }
+}
+
+/// The windows for Alt+Tab, the last used first. Stacking alone does not tell: a window that stays on top, such as a
+/// video in a small window, is in front of the ones in use. `windows` are front to back, and those that were never used
+/// keep that order at the end.
+pub fn by_use(windows: &[isize], recent: &[isize]) -> Vec<isize> {
+    let mut out = windows.to_vec();
+    out.sort_by_key(|w| recent.iter().position(|r| r == w).unwrap_or(recent.len()));
+    out
+}
+
 /// What is left of `tasks` for a screen that shows only its own windows. `pins`: whether pinned apps stay without one.
 pub fn only(tasks: &[Task], pins: bool, here: impl Fn(isize) -> bool) -> Vec<Task> {
     let own = tasks.iter().map(|t| Task { id: t.id.clone(), windows: t.windows.iter().copied().filter(|w| here(*w)).collect(), pinned: t.pinned });
     own.filter(|t| !t.windows.is_empty() || pins && t.pinned).collect()
+}
+
+/// Add the pins of one screen to its `shown` buttons. `all` has every button, `here` says which windows are on it.
+pub fn with_screen_pins(mut shown: Vec<Task>, all: &[Task], pins: &[String], here: impl Fn(isize) -> bool) -> Vec<Task> {
+    for id in pins {
+        if let Some(t) = shown.iter_mut().find(|t| t.id == *id) {
+            t.pinned = true;
+            continue;
+        }
+        let windows = all.iter().find(|t| t.id == *id).map_or_else(Vec::new, |t| t.windows.iter().copied().filter(|w| here(*w)).collect());
+        shown.push(Task { id: id.clone(), windows, pinned: true });
+    }
+    shown
 }
 
 /// Pins first and in their order, then the rest as it was. For when the pins become known after the open windows.
@@ -119,6 +149,37 @@ pub fn media_owner<'a>(source: &str, windows: impl Iterator<Item = (&'a str, &'a
     by_exe.all(|id| id == first).then_some(first)
 }
 
+/// The programs among `sessions` that belong to an app on the bar: those of its windows and its target, which are
+/// `programs`, and everything in its package folder.
+pub fn app_audio<'a>(sessions: impl Iterator<Item = &'a str>, programs: &[String], package: &str) -> Vec<&'a str> {
+    let mut out: Vec<&str> = sessions.filter(|exe| !exe.is_empty() && (programs.iter().any(|p| p.eq_ignore_ascii_case(exe)) || in_package(exe, package))).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+fn in_package(exe: &str, package: &str) -> bool {
+    let package = package.trim_end_matches('\\');
+    !package.is_empty() && exe.split_at_checked(package.len()).is_some_and(|(dir, rest)| dir.eq_ignore_ascii_case(package) && rest.starts_with('\\'))
+}
+
+/// A media source uses an app id or an executable name. The mixer uses full
+/// paths and reserves the empty path for system sounds. Never guess by activity.
+pub fn media_audio<'a>(source: &str, sessions: impl Iterator<Item = &'a str>, apps: impl Iterator<Item = (&'a str, &'a str)> + Clone, package: &str) -> Option<&'a str> {
+    if source.is_empty() {
+        return None;
+    }
+    let file = source.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"));
+    let mut matches = sessions.filter(|exe| !exe.is_empty()).filter(|exe| {
+        source.eq_ignore_ascii_case(exe)
+            || file && exe.rsplit('\\').next().is_some_and(|name| source.eq_ignore_ascii_case(name))
+            || apps.clone().any(|(id, path)| source.eq_ignore_ascii_case(id) && exe.eq_ignore_ascii_case(path))
+            || in_package(exe, package)
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 /// Something pinned to the Windows taskbar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shortcut {
@@ -162,6 +223,30 @@ pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &
     (s.program.is_empty() && !s.file.is_empty() && !apps.iter().any(|a| a.0.eq_ignore_ascii_case(aumid))).then_some(&s.file)
 }
 
+/// Is `aumid` a per-profile relaunch id of the app `id`? A browser gives the windows of a secondary profile an
+/// id of the app's own, with a dotted suffix: `Brave` becomes `Brave.Profile 2`. The default profile keeps the
+/// app's id whole, so it is not one of these.
+fn is_profile(id: &str, aumid: &str) -> bool {
+    let n = id.len();
+    aumid.len() > n && aumid.is_char_boundary(n) && aumid[..n].eq_ignore_ascii_case(id) && aumid.as_bytes()[n] == b'.'
+}
+
+/// The bar button a window belongs to. `apps` are `(id, program behind the shortcut)`; `aumid` and `exe` may be
+/// empty. Windows of one app share a button, with one exception: each browser profile keeps its own. A window
+/// whose relaunch id is the app's id with a dotted profile suffix is grouped under that whole id, so profiles stay
+/// apart even when none of them is pinned, while windows of the same profile share the same id and stay together.
+/// A profile pinned as its own shortcut still wins, and a program in no app list goes by its path as before.
+pub fn group_id(aumid: &str, exe: &str, shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> String {
+    if let Some(file) = own_shortcut(aumid, shortcuts, apps) {
+        return file.to_string();
+    }
+    if let Some(i) = match_app(aumid, exe, apps) {
+        let id = apps[i].0;
+        return if is_profile(id, aumid) { aumid } else { id }.to_string();
+    }
+    if exe.is_empty() { aumid } else { exe }.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +279,38 @@ mod tests {
         // Already in front: that one stays, instead of the next one coming or it being put away.
         assert_eq!(to_show(&[1], 1), Some(1));
         assert_eq!(to_show(&[1, 2], 2), Some(2));
+    }
+    #[test]
+    fn a_window_on_top_does_not_take_the_place_of_the_last_used_one() {
+        let (video, browser, game, notes) = (1, 2, 3, 4);
+        let mut recent = vec![];
+        for h in [notes, game, browser] {
+            used(&mut recent, h);
+        }
+        // The video stays in front of everything, but nobody went to it.
+        assert_eq!(by_use(&[video, browser, game, notes], &recent), [browser, game, notes, video]);
+        // Back and forth between two windows.
+        used(&mut recent, game);
+        assert_eq!(by_use(&[video, game, browser, notes], &recent), [game, browser, notes, video]);
+        // Once it was clicked it counts like any other.
+        used(&mut recent, video);
+        used(&mut recent, game);
+        assert_eq!(by_use(&[video, game, browser, notes], &recent), [game, video, browser, notes]);
+    }
+    #[test]
+    fn windows_that_were_never_used_keep_their_order() {
+        assert_eq!(by_use(&[5, 6, 7], &[]), [5, 6, 7]);
+        // One that is not in the list, such as the desktop, or a window on another virtual desktop, changes nothing.
+        assert_eq!(by_use(&[5, 6, 7], &[9, 7]), [7, 5, 6]);
+        assert_eq!(by_use(&[], &[9]), [0; 0]);
+    }
+    #[test]
+    fn a_window_is_remembered_once() {
+        let mut recent = vec![];
+        for h in [1, 1, 2, 1] {
+            used(&mut recent, h);
+        }
+        assert_eq!(recent, [1, 2]);
     }
     #[test]
     fn apps_that_were_opened() {
@@ -259,6 +376,43 @@ mod tests {
         assert_eq!(own_shortcut("Browser.UserData.Profile3", &shortcuts, &apps), None);
     }
     #[test]
+    fn browser_profiles_are_their_own_button() {
+        let apps = [("Brave", r"C:\Brave\brave.exe"), ("Discord.Discord", r"C:\L\Discord\Update.exe")];
+        let gid = |aumid, exe| group_id(aumid, exe, &[], &apps);
+        // The default profile keeps the browser's own id; a secondary one is grouped under its full relaunch id.
+        assert_eq!(gid("Brave", r"C:\Brave\brave.exe"), "Brave");
+        assert_eq!(gid("Brave.Profile 2", r"C:\Brave\brave.exe"), "Brave.Profile 2");
+        // Two windows of the same profile share one button; two profiles get two.
+        assert_ne!(gid("Brave.Profile 2", r"C:\Brave\brave.exe"), gid("Brave.Profile 3", r"C:\Brave\brave.exe"));
+        assert_eq!(gid("Brave.Profile 2", r"C:\Brave\brave.exe"), gid("Brave.Profile 2", r"C:\Brave\brave.exe"));
+        // A browser with no relaunch id (one profile, or the id did not come through) stays whole, not split.
+        assert_eq!(gid("", r"C:\Brave\brave.exe"), "Brave");
+        // Other apps are untouched: a helper that belongs to its app does not look like a profile of it.
+        assert_eq!(gid("", r"C:\L\Discord\app-1.0\Discord.exe"), "Discord.Discord");
+        // A program in no app list still goes by its path, or its id when it has no path.
+        assert_eq!(gid("", r"C:\other.exe"), r"C:\other.exe");
+        assert_eq!(gid("Some.Store.App", ""), "Some.Store.App");
+    }
+    #[test]
+    fn a_pinned_profile_still_wins() {
+        let apps = [("Browser", r"C:\B\browser.exe")];
+        let shortcuts = [Shortcut { id: "Browser.UserData.Profile2".into(), program: String::new(), file: r"C:\Pins\2\Browser.lnk".into() }];
+        // With a per-profile pin the window belongs to that shortcut, as before; without one it falls back to the
+        // relaunch id so it is still kept apart.
+        assert_eq!(group_id("Browser.UserData.Profile2", r"C:\B\browser.exe", &shortcuts, &apps), r"C:\Pins\2\Browser.lnk");
+        assert_eq!(group_id("Browser.UserData.Profile3", r"C:\B\browser.exe", &shortcuts, &apps), "Browser.UserData.Profile3");
+    }
+    #[test]
+    fn a_profile_suffix_needs_a_dot() {
+        // Only a dotted suffix is a profile; a longer name that merely starts the same is a different app.
+        assert!(is_profile("Brave", "Brave.Profile 2"));
+        assert!(is_profile("Brave", "Brave.Default"));
+        assert!(!is_profile("Brave", "Brave"));
+        assert!(!is_profile("Chrome", "ChromeBeta"), "another install, not a profile");
+        assert!(!is_profile("Chrome", "ChromeBeta.Profile 1"), "the prefix must be the whole id");
+        assert!(!is_profile("Brave", ""));
+    }
+    #[test]
     fn pins_that_come_late_still_lead() {
         let w = [(1, "c".to_string()), (2, "x".into()), (3, "a".into())];
         let mut o = vec![];
@@ -277,6 +431,33 @@ mod tests {
         assert_eq!(media_owner(work.2, windows.into_iter()), None);
         assert_eq!(media_owner("BROWSER.exe", [work, work].into_iter()), Some("work.lnk"));
         assert_eq!(media_owner("", [("task", "", "")].into_iter()), None);
+    }
+
+    #[test]
+    fn music_volume_only_targets_an_unambiguous_app() {
+        let player = r"C:\Apps\Player.exe";
+        let other = r"D:\Tools\Player.exe";
+        let paths = ["", player, other, r"C:\Apps2\Game.exe"];
+        let apps = [("Music.App", player), ("Browser", other)];
+        let find = |id, dir| media_audio(id, paths.into_iter(), apps.into_iter(), dir);
+        assert_eq!(find("music.app", ""), Some(player));
+        assert_eq!(find(other, ""), Some(other));
+        assert_eq!(find("Store!Music", r"C:\Apps"), Some(player));
+        assert_eq!(find("player.exe", ""), None);
+        assert_eq!(find("", ""), None);
+        assert_eq!(find("Unknown", ""), None);
+        assert_eq!(media_audio("PLAYER.EXE", ["", player].into_iter(), apps.into_iter(), ""), Some(player));
+        assert_eq!(media_audio("Music.App", [""].into_iter(), [("Music.App", "")].into_iter(), ""), None);
+        assert_eq!(media_audio("Store!Music", [player, r"C:\Apps\Other.exe"].into_iter(), apps.into_iter(), r"C:\Apps"), None);
+    }
+
+    #[test]
+    fn an_app_on_the_bar_has_all_its_programs() {
+        let paths = ["", r"C:\Apps\Edge\msedge.exe", r"C:\Apps\Edge\msedge.exe", r"C:\Store\Music\player.exe", r"C:\Store\Music\bin\helper.exe", r"C:\Store\Music2\other.exe"];
+        let find = |programs: &[&str], package| app_audio(paths.into_iter(), &programs.iter().map(|p| p.to_string()).collect::<Vec<_>>(), package);
+        assert_eq!(find(&[r"c:\apps\edge\MSEDGE.exe", r"C:\Apps\Edge\msedge_proxy.exe"], ""), [r"C:\Apps\Edge\msedge.exe"]);
+        assert_eq!(find(&[], r"C:\Store\Music\"), [r"C:\Store\Music\bin\helper.exe", r"C:\Store\Music\player.exe"]);
+        assert!(find(&[r"C:\Apps\Unknown.exe", ""], "").is_empty());
     }
 
     #[test]

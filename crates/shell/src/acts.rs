@@ -11,6 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
+use smooth_platform::discord::Discord;
 use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
@@ -89,13 +90,37 @@ impl App {
                 v.retain(|p| *p != id);
                 self.set(|c| c.bar.pins = Some(v));
             }
-            Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
-                v.retain(|p| *p != id);
-                if on {
-                    v.push(id);
+            Act::PinHere(id, on) => {
+                if let Some(key) = self.st.displays.iter().find(|m| m.id == at.monitor).map(|m| m.key.clone()) {
+                    self.set(|c| c.bar.pin_on_screen(&key, &id, on));
+                    self.windows();
+                    self.dirty |= topic::APPS;
                 }
-                self.set(|c| c.bar.start_pins = Some(v));
+            }
+            Act::StartPin(id, on) => {
+                self.mutate_start(|pins, folders| {
+                    if on {
+                        smooth_core::start::pin(pins, folders, &id);
+                    } else {
+                        smooth_core::start::unpin(pins, folders, &id);
+                    }
+                });
+            }
+            Act::OpenFolder(id) => self.open_folder(id, at.monitor, at.from),
+            Act::OpenCategory(c) => self.open_category(c, at.monitor, at.from),
+            Act::RenameFolder(id) => self.begin_rename_folder(id, at.monitor, at.from),
+            Act::DissolveFolder(id) => {
+                if matches!(self.shown.folder.as_ref().map(|p| &p.what), Some(What::StartFolder(open)) if open == &id) {
+                    self.close_folder(true);
+                }
+                self.mutate_start(|pins, folders| {
+                    smooth_core::start::dissolve_folder(pins, folders, &id);
+                });
+            }
+            Act::RemoveFromFolder(folder_id, app_id) => {
+                self.mutate_start(|pins, folders| {
+                    smooth_core::start::remove_from_folder(pins, folders, &folder_id, &app_id, None);
+                });
             }
             Act::Uninstall(id) => {
                 self.expect();
@@ -315,7 +340,6 @@ impl App {
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
-                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
@@ -328,6 +352,13 @@ impl App {
                     s.muted = on;
                 }
                 let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, on));
+                self.dirty |= topic::SOUND;
+            }
+            Act::MuteChannel(channel, on) => {
+                if let Some(level) = &mut self.st.sound.channels[channel as usize] {
+                    level.1 = on;
+                }
+                let _ = self.to.audio.send(audio::Cmd::ChannelMute(channel, on));
                 self.dirty |= topic::SOUND;
             }
             Act::Mode(m) => {
@@ -390,6 +421,7 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::Discord(a) => self.discord_act(a),
             Act::Scope(scope) => {
                 self.st.scope = scope;
                 self.dirty |= topic::VIEW;
@@ -452,6 +484,10 @@ impl App {
         let front = w.iter().position(|h| *h == self.st.active);
         let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
         let Some(first) = w.first().copied() else {
+            // A program pinned to this screen alone opens on it.
+            if self.st.screen_pins(monitor).iter().any(|p| p == id) {
+                self.opening_on = Some((id.to_string(), monitor, Instant::now()));
+            }
             return self.launch(id.to_string(), false);
         };
         match front.filter(|_| !away) {
@@ -624,7 +660,86 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::FolderName | Field::DiscordApp => self.set_field(None),
+        }
+    }
+    /// Materialize `start_pins` if inherited, mutate pins/folders, enforce invariants, and save.
+    pub fn mutate_start(&mut self, f: impl FnOnce(&mut Vec<String>, &mut Vec<smooth_core::start::StartFolder>)) {
+        let mut pins = crate::views::start::pinned(&self.st);
+        let mut folders = self.st.cfg.bar.start_folders.clone();
+        f(&mut pins, &mut folders);
+        smooth_core::start::cleanup_folders(&mut pins, &mut folders);
+        self.set(|c| {
+            c.bar.start_pins = Some(pins);
+            c.bar.start_folders = folders;
+        });
+    }
+    /// Open the apps of a category above Start.
+    pub fn open_category(&mut self, category: smooth_core::categories::Category, monitor: isize, from: Rect) {
+        if self.panel() != Some(&What::Start) {
+            return;
+        }
+        self.close_menu();
+        self.set_field(None);
+        self.shown.folder = Some(crate::overlay::Panel { what: What::StartCategory(category), monitor, from });
+        self.show_focus(None);
+        self.dirty |= topic::VIEW;
+    }
+    /// Open a Start folder popup above Start.
+    pub fn open_folder(&mut self, id: String, monitor: isize, from: Rect) {
+        if self.panel() != Some(&What::Start) || !self.st.cfg.bar.start_folders.iter().any(|f| f.id == id) {
+            return;
+        }
+        self.close_menu();
+        self.set_field(None);
+        self.st.drafts.remove(&Field::FolderName);
+        self.shown.folder = Some(crate::overlay::Panel { what: What::StartFolder(id), monitor, from });
+        self.show_focus(None);
+        self.dirty |= topic::VIEW;
+    }
+    /// Close the open Start folder popup; optionally restores keyboard focus to Start's Search field.
+    pub fn close_folder(&mut self, restore_search: bool) {
+        if self.st.field == Some(Field::FolderName) {
+            self.commit_field();
+            self.st.field = None;
+            self.st.drafts.remove(&Field::FolderName);
+        }
+        if self.shown.folder.take().is_some() {
+            self.close_menu();
+            self.show_focus(None);
+            if restore_search && self.panel() == Some(&What::Start) {
+                self.set_field(Some(Field::Search));
+            }
+            self.dirty |= topic::VIEW | topic::EDIT;
+        }
+    }
+    /// Start inline renaming of a Start folder (opening it first if closed).
+    pub fn begin_rename_folder(&mut self, id: String, monitor: isize, from: Rect) {
+        let Some(title) = self.st.cfg.bar.start_folders.iter().find(|f| f.id == id).map(|f| self.st.folder_title(f)) else {
+            return;
+        };
+        if !matches!(self.shown.folder.as_ref().map(|p| &p.what), Some(What::StartFolder(open)) if open == &id) {
+            self.open_folder(id, monitor, from);
+        }
+        let mut box_edit = TextBox::new(&title);
+        box_edit.select_all();
+        self.st.drafts.insert(Field::FolderName, box_edit);
+        self.show_focus(None);
+        self.set_field(Some(Field::FolderName));
+        self.dirty |= topic::EDIT | topic::VIEW;
+    }
+    fn discord_act(&mut self, a: DiscordAct) {
+        match (a, &self.discord) {
+            (DiscordAct::Choose(choice), Some((_, d))) => d.choose(choice),
+            (DiscordAct::SignIn(key), Some((_, d))) => d.sign_in(key),
+            (DiscordAct::SignOut, running) => {
+                match running {
+                    Some((_, d)) => d.sign_out(),
+                    None => Discord::forget(&self.st.cfg.discord.application_id),
+                }
+                self.say(tr("Signed out of Discord"), "");
+            }
+            _ => {}
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -634,10 +749,22 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::DiscordApp => {
+                let id: String = t.chars().filter(char::is_ascii_digit).collect();
+                self.set(|c| c.discord.application_id = id)
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
+            }
+            Field::FolderName => {
+                if let Some(What::StartFolder(id)) = self.shown.folder.as_ref().map(|p| p.what.clone()) {
+                    let saved = if t == tr("Folder") { String::new() } else { t };
+                    self.mutate_start(|_, folders| {
+                        smooth_core::start::rename_folder(folders, &id, &saved);
+                    });
+                }
             }
             _ => {}
         }

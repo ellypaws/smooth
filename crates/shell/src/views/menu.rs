@@ -4,6 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use crate::views::settings;
 use smooth_compose::painter::Shared;
+use smooth_core::categories::{self, AppInfo, Category};
 use smooth_core::config::{HiddenTray, Island, Scope};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
@@ -80,7 +81,15 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::APPS, tr("All windows"), Act::Windows(id.clone())));
             }
             v.push(None);
-            v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
+            let here = st.screen_pins(monitor).contains(id);
+            if here {
+                v.push(i(g::UNPIN, tr("Unpin from this screen"), Act::PinHere(id.clone(), false)));
+            } else {
+                v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
+                if st.displays.len() > 1 && !t.is_some_and(|t| t.pinned) {
+                    v.push(i(g::PIN, tr("Pin to this screen"), Act::PinHere(id.clone(), true)));
+                }
+            }
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
             v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
             if open {
@@ -99,10 +108,54 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            // A pin can point at something that is not in the list of apps.
+            if st.app(id).is_some() {
+                v.push(i(g::APPS, tr("Category"), Act::Open(What::Menu(Menu::Category(id.clone())))));
+            }
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
             }
+            v
+        }
+        Menu::StartFolder(id) => vec![
+            i(g::FOLDER, tr("Open"), Act::OpenFolder(id.clone())),
+            i(g::EDIT, tr("Rename folder"), Act::RenameFolder(id.clone())),
+            None,
+            i(g::UNPIN, tr("Ungroup folder"), Act::DissolveFolder(id.clone())),
+        ],
+        Menu::StartFolderApp { folder, app } => {
+            let [run, pins, gone] = search::with_app(st, app);
+            let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(app.clone()))];
+            v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            v.push(None);
+            v.push(i(g::BACK, tr("Remove from folder"), Act::RemoveFromFolder(folder.clone(), app.clone())));
+            v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            // A pin can point at something that is not in the list of apps.
+            if st.app(app).is_some() {
+                v.push(i(g::APPS, tr("Category"), Act::Open(What::Menu(Menu::Category(app.clone())))));
+            }
+            if !gone.is_empty() {
+                v.push(None);
+                v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
+            }
+            v
+        }
+        Menu::Category(id) => {
+            let chosen = &st.cfg.bar.start_categories;
+            let current = st.app(id).map(|a| categories::category(&AppInfo { id, name: &a.name, target: &a.target, place: &a.place, publisher: &a.publisher }, chosen));
+            let set = |to: Option<Category>| {
+                let id = id.clone();
+                Act::Set(std::rc::Rc::new(move |c| {
+                    match to {
+                        Some(to) => c.bar.start_categories.insert(id.clone(), to),
+                        None => c.bar.start_categories.remove(&id),
+                    };
+                }))
+            };
+            let mut v: Vec<_> = Category::ALL.into_iter().map(|k| i(if current == Some(k) { g::CHECK } else { NONE }, k.name(), set(Some(k)))).collect();
+            v.push(None);
+            v.push(i(NONE, tr("Automatic"), set(None)));
             v
         }
         Menu::Uninstall(id) => {

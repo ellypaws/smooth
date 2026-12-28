@@ -31,6 +31,60 @@ pub fn plays_through(output: &str) -> bool {
     output.contains("SteelSeries Sonar")
 }
 
+/// The playback channels that have a monitoring volume of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Game,
+    Chat,
+    Media,
+    Aux,
+}
+impl Channel {
+    pub const ALL: [Channel; 4] = [Channel::Game, Channel::Chat, Channel::Media, Channel::Aux];
+    /// What Sonar calls it in paths and answers.
+    pub fn role(self) -> &'static str {
+        match self {
+            Channel::Game => "game",
+            Channel::Chat => "chatRender",
+            Channel::Media => "media",
+            Channel::Aux => "aux",
+        }
+    }
+    /// The name SteelSeries shows. A product name, so it is not translated.
+    pub fn name(self) -> &'static str {
+        match self {
+            Channel::Game => "Game",
+            Channel::Chat => "Chat",
+            Channel::Media => "Media",
+            Channel::Aux => "Aux",
+        }
+    }
+}
+/// Volume and mute of each channel's monitoring mix, in the order of `Channel::ALL`.
+pub type Levels = [Option<(f32, bool)>; 4];
+
+/// Sonar's own playback endpoints by Windows id. `None`: one that is not a channel, and must be left alone.
+pub type Endpoints = Vec<(String, Option<Channel>)>;
+
+pub const DEVICES: &str = "/audioDevices";
+pub fn devices(answer: &str) -> Option<Endpoints> {
+    let list = json(answer)?;
+    let ours = list.as_array()?.iter().filter(|d| d["isVad"] == true && d["dataFlow"] == "render");
+    Some(ours.filter_map(|d| Some((d["id"].as_str()?.to_string(), Channel::ALL.into_iter().find(|c| d["role"] == c.role())))).collect())
+}
+/// `None`: not one of Sonar's. `Some(None)`: one of Sonar's that is no channel.
+pub fn endpoint(sonar: &[(String, Option<Channel>)], id: &str) -> Option<Option<Channel>> {
+    sonar.iter().find(|e| e.0.eq_ignore_ascii_case(id)).map(|e| e.1)
+}
+
+/// The output a program counts as being on, out of those it has sessions on, each with whether it plays there now.
+/// Playing beats not playing, then the output picked last time, so that the channel does not jump. A silent program
+/// was most likely sent to an output that is not the usual one.
+pub fn home_endpoint<'a>(on: &[(&'a str, bool)], last: Option<&str>, usual: &str, sonar: &[(String, Option<Channel>)]) -> Option<&'a str> {
+    let allowed = on.iter().filter(|o| endpoint(sonar, o.0) != Some(None));
+    allowed.min_by_key(|&&(id, playing)| (!playing, last != Some(id), if playing { id != usual } else { id == usual }, id)).map(|o| o.0)
+}
+
 pub const MODE: &str = "/mode/";
 /// The answer to `MODE`: `"stream"` or `"classic"`.
 pub fn stream_mode(answer: &str) -> Option<bool> {
@@ -47,6 +101,20 @@ pub fn monitoring(answer: &str) -> Option<(f32, bool)> {
     let v = json(answer)?;
     let m = &v["masters"]["stream"]["monitoring"];
     Some(((m["volume"].as_f64()? as f32).clamp(0.0, 1.0), m["muted"].as_bool()?))
+}
+/// Monitoring volume and mute of the channels, from the same answer.
+pub fn channels(answer: &str) -> Levels {
+    let v = json(answer).unwrap_or_default();
+    Channel::ALL.map(|c| {
+        let m = &v["devices"][c.role()]["stream"]["monitoring"];
+        Some(((m["volume"].as_f64()? as f32).clamp(0.0, 1.0), m["muted"].as_bool()?))
+    })
+}
+pub fn channel_volume_path(channel: Channel, volume: f32) -> String {
+    format!("{SETTINGS}/monitoring/{}/volume/{}", channel.role(), volume.clamp(0.0, 1.0))
+}
+pub fn channel_mute_path(channel: Channel, muted: bool) -> String {
+    format!("{SETTINGS}/monitoring/{}/isMuted/{muted}", channel.role())
 }
 pub fn volume_path(volume: f32) -> String {
     format!("{SETTINGS}/monitoring/master/volume/{}", volume.clamp(0.0, 1.0))
@@ -95,5 +163,60 @@ mod tests {
         assert_eq!(volume_path(1.4), "/volumeSettings/streamer/monitoring/master/volume/1");
         assert_eq!(volume_path(-0.1), "/volumeSettings/streamer/monitoring/master/volume/0");
         assert_eq!(mute_path(true), "/volumeSettings/streamer/monitoring/master/isMuted/true");
+    }
+    #[test]
+    fn every_role_is_found_and_the_other_endpoints_are_marked() {
+        let d = |id: &str, role: &str, flow: &str, vad: bool| format!(r#"{{"id":"{id}","role":"{role}","dataFlow":"{flow}","isVad":{vad}}}"#);
+        let list = [
+            d("g", "game", "render", true),
+            d("c", "chatRender", "render", true),
+            d("m", "media", "render", true),
+            d("a", "aux", "render", true),
+            d("s", "stream", "render", true),
+            d("v", "chatCapture", "render", true),
+            d("mic", "chatCapture", "capture", true),
+            d("real", "none", "render", false),
+        ];
+        let found = devices(&format!("[{}]", list.join(","))).unwrap();
+        let ids: Vec<_> = found.iter().map(|e| (e.0.as_str(), e.1)).collect();
+        assert_eq!(ids, [("g", Some(Channel::Game)), ("c", Some(Channel::Chat)), ("m", Some(Channel::Media)), ("a", Some(Channel::Aux)), ("s", None), ("v", None)]);
+        assert_eq!((endpoint(&found, "M"), endpoint(&found, "s"), endpoint(&found, "real")), (Some(Some(Channel::Media)), Some(None), None));
+        assert_eq!(devices("{}"), None);
+    }
+    #[test]
+    fn channels_are_read_from_the_monitoring_mix_only() {
+        let one = |v: f32| format!(r#"{{"stream":{{"streaming":{{"volume":0.9,"muted":true}},"monitoring":{{"volume":{v},"muted":false}}}},"classic":{{"volume":0.8,"muted":true}}}}"#);
+        let answer = format!(r#"{{"devices":{{"game":{},"chatRender":{},"media":{},"aux":{}}}}}"#, one(0.1), one(0.2), one(0.3), one(1.5));
+        assert_eq!(channels(&answer), [Some((0.1, false)), Some((0.2, false)), Some((0.3, false)), Some((1.0, false))]);
+        assert_eq!(channels(r#"{"devices":{}}"#), [None; 4]);
+    }
+    #[test]
+    fn channel_paths_only_reach_the_monitoring_mix() {
+        for c in Channel::ALL {
+            for path in [channel_volume_path(c, 0.5), channel_mute_path(c, true)] {
+                assert!(path.starts_with("/volumeSettings/streamer/monitoring/"), "{path}");
+            }
+        }
+        assert_eq!(channel_volume_path(Channel::Chat, 2.0), "/volumeSettings/streamer/monitoring/chatRender/volume/1");
+        assert_eq!(channel_volume_path(Channel::Aux, -1.0), "/volumeSettings/streamer/monitoring/aux/volume/0");
+        assert_eq!(channel_mute_path(Channel::Media, false), "/volumeSettings/streamer/monitoring/media/isMuted/false");
+    }
+    #[test]
+    fn a_program_has_one_home_output() {
+        let sonar = vec![("game".to_string(), Some(Channel::Game)), ("media".into(), Some(Channel::Media)), ("aux".into(), Some(Channel::Aux)), ("stream".into(), None)];
+        let home = |on: &[(&'static str, bool)], last| home_endpoint(on, last, "game", &sonar);
+        // Edge playing on Media while Gaming is the default, with old sessions elsewhere.
+        assert_eq!(home(&[("game", false), ("media", true), ("aux", false)], Some("aux")), Some("media"));
+        // Several at once: the one picked last, then the usual output, then by id.
+        assert_eq!(home(&[("game", true), ("media", true)], Some("media")), Some("media"));
+        assert_eq!(home(&[("media", true), ("game", true)], None), Some("game"));
+        assert_eq!(home(&[("media", true), ("aux", true)], None), Some("aux"));
+        // Silent: the last one, then away from the usual output.
+        assert_eq!(home(&[("game", false), ("media", false)], Some("game")), Some("game"));
+        assert_eq!(home(&[("game", false), ("media", false)], None), Some("media"));
+        assert_eq!(home(&[("speakers", true)], None), Some("speakers"));
+        // What Sonar streams from is left alone.
+        assert_eq!(home(&[("stream", true), ("game", false)], Some("stream")), Some("game"));
+        assert_eq!(home(&[("stream", true)], None), None);
     }
 }

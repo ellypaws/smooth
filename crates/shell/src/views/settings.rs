@@ -213,6 +213,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Discord => "Discord",
     }
 }
 
@@ -239,6 +240,17 @@ fn reach(l: &mut List, now: f32, scope: Scope) -> Option<Rect> {
     let q = l.row(tr("Touch zone"), tr("Distance from the screen edge that shows the bar"), 250.0)?;
     let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
     l.ui.slider(slider, (now - Bar::REACH_MIN) / (Bar::REACH_MAX - Bar::REACH_MIN), None, tr("Touch zone"), Slide::Reach(scope));
+    let color = l.ui.c.text;
+    l.ui.right(&format!("{} px", now as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+    Some(slider)
+}
+
+/// The width of a top corner that is left to the window below.
+fn corner(l: &mut List, now: f32, right: bool, scope: Scope) -> Option<Rect> {
+    let title = if right { tr("Top right corner") } else { tr("Top left corner") };
+    let q = l.row(title, tr("The bar is not called from this width"), 250.0)?;
+    let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+    l.ui.slider(slider, now / Bar::CORNER_MAX, None, title, Slide::Corner(scope, right));
     let color = l.ui.c.text;
     l.ui.right(&format!("{} px", now as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
     Some(slider)
@@ -352,6 +364,16 @@ fn screens(l: &mut List) {
             let (scope, key) = (scope.clone(), main_key.clone());
             l.undo(control, Act::Set(Rc::new(move |c| c.bar.set_reach(base, &scope, &key))));
         }
+        if chosen.iter().any(|m| bar.edge_on(&m.key, m.primary) == Edge::Top) {
+            for right in [false, true] {
+                let now = bar.corner_on(&chosen[0].key, chosen[0].primary, right);
+                let control = corner(l, now, right, scope.clone());
+                if let Some(base) = under.map(|(k, m)| bar.corner_on(k, m, right)).filter(|b| *b != now) {
+                    let (scope, key) = (scope.clone(), main_key.clone());
+                    l.undo(control, Act::Set(Rc::new(move |c| c.bar.set_corner(right, base, &scope, &key))));
+                }
+            }
+        }
     }
     let on = chosen.iter().all(|m| cfg.step_aside_on(&m.key, m.primary));
     let control = l.switch(tr("Step aside for games"), "", on, set(|c, n, s, k| c.set_step_aside(n == 1, s, k), !on as usize));
@@ -406,6 +428,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
+            l.toggle(tr("Open apps from their icon"), "", cfg.look.open_from_icon, |c| c.look.open_from_icon ^= true);
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             if !st.look.animations {
@@ -445,6 +468,10 @@ fn rows(l: &mut List, p: Page) {
             }
             if cfg.bar.hide != Hide::Never {
                 reach(l, cfg.bar.reach, Scope::All);
+                if cfg.bar.edge == Edge::Top {
+                    corner(l, cfg.bar.corner_left, false, Scope::All);
+                    corner(l, cfg.bar.corner_right, true, Scope::All);
+                }
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
@@ -498,7 +525,7 @@ fn rows(l: &mut List, p: Page) {
                 "",
                 picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
             );
-            l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+            l.toggle(tr("Find files"), tr("Uses Everything when available, otherwise Windows Search"), cfg.search.files, |c| c.search.files ^= true);
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
@@ -651,6 +678,7 @@ fn rows(l: &mut List, p: Page) {
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
+            discord(l);
         }
         Page::Privacy => {
             l.section(tr("What stays here"));
@@ -679,6 +707,19 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
     }
+}
+
+/// The settings of the Discord island, with the steps in the developer portal.
+fn discord(l: &mut List) {
+    let st = l.ui.st;
+    l.section("Discord");
+    l.field(tr("Application ID"), tr("From your own application; it is public, not a secret"), Field::DiscordApp, "123456789012345678");
+    let on = st.has_island(Island::Discord);
+    let key = st.main_key();
+    let to = (!on).then_some(Align::Right);
+    l.switch(tr("Show this island"), "", on, Act::Set(Rc::new(move |c| c.bar.place_island(Island::Discord, to, &Scope::All, &key))));
+    l.button(tr("Sign out"), tr("Revokes and deletes the stored sign-ins"), tr("Sign out"), Act::Discord(DiscordAct::SignOut));
+    l.note(tr("In the Discord developer portal create an application, turn on Public Client under OAuth2, add your other accounts as App Testers and copy the Application ID here. Then press Sign in on each client in the island’s panel."));
 }
 
 /// Limits from anywhere, in the format of `usage::own`.

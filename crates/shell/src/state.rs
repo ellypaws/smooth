@@ -1,6 +1,7 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::categories::Category;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Bar, Config, Island, Islands, Scope, TrayDrop};
 use smooth_core::date::{minutes, Date};
@@ -27,6 +28,10 @@ pub enum What {
     Island(Island),
     Home,
     Start,
+    /// Open folder popup above Start.
+    StartFolder(String),
+    /// The apps of one category, open above Start.
+    StartCategory(Category),
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -66,6 +71,13 @@ pub enum Menu {
     Island(Island),
     App(String),
     StartApp(String),
+    StartFolder(String),
+    StartFolderApp {
+        folder: String,
+        app: String,
+    },
+    /// Which category of Start an app belongs to.
+    Category(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -126,6 +138,10 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The ID of the user's Discord application.
+    DiscordApp,
+    /// Renaming an open Start folder.
+    FolderName,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,11 +149,15 @@ pub enum Slide {
     Volume,
     Brightness(isize),
     App(String),
+    /// The monitoring volume of a Sonar channel.
+    Channel(smooth_core::sonar::Channel),
     Seek,
     Tint,
     Shadow,
     IconSize,
     Reach(Scope),
+    /// The free width of a top corner; the right one if true.
+    Corner(Scope, bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,10 +180,19 @@ pub enum Claude {
     Code,
 }
 
+/// What the Discord island asks for.
+#[derive(Clone)]
+pub enum DiscordAct {
+    Choose(smooth_core::discord::Choice),
+    SignIn(smooth_core::discord::Key),
+    SignOut,
+}
+
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
     None,
+    Discord(DiscordAct),
     Open(What),
     Toggle(What),
     Close,
@@ -174,7 +203,14 @@ pub enum Act {
     NewWindow(String),
     Pin(String),
     Unpin(String),
+    /// Pin an app to the bar of the screen that was clicked, or take it off.
+    PinHere(String, bool),
     StartPin(String, bool),
+    OpenFolder(String),
+    OpenCategory(Category),
+    RenameFolder(String),
+    DissolveFolder(String),
+    RemoveFromFolder(String, String),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -225,6 +261,7 @@ pub enum Act {
     Mixer,
     Mute,
     MuteApp(String, bool),
+    MuteChannel(smooth_core::sonar::Channel, bool),
     Mode(os::power::Mode),
     Plan(u128),
     Tray(usize),
@@ -351,6 +388,8 @@ pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
+    /// What the wheel over an app just changed.
+    AppVolume,
     Toast,
     Shot,
     Code,
@@ -369,8 +408,17 @@ pub struct TrayDrag {
     pub to: TrayDrop,
 }
 
+/// What the pill says after a turn of the wheel over an app.
+pub struct AppTurned {
+    pub name: String,
+    pub wheel: os::audio::Wheeled,
+    pub until: Instant,
+}
+
 pub struct State {
     pub cfg: Config,
+    /// What the Discord clients show. Empty while the island is off.
+    pub discord: smooth_core::discord::View,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -420,6 +468,7 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    pub app_turned: Option<AppTurned>,
     pub tray: Vec<os::tray::Icon>,
     /// The tray icon the pointer is on in a panel, and the one the keyboard is on.
     pub tray_pointed: Option<String>,
@@ -469,6 +518,42 @@ pub struct State {
     pub scope: Scope,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// Active Start menu drag transaction (never mutates Config until drop).
+    pub start_drag: Option<StartDrag>,
+}
+
+/// Where a Start menu drag originated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DragSource {
+    Root,
+    Folder(String),
+    AllApps,
+}
+
+/// Live transient state while dragging a tile in Start or a Start folder.
+#[derive(Clone, Debug)]
+pub struct StartDrag {
+    pub monitor: isize,
+    pub source: DragSource,
+    /// Root token (`app_id` or `"folder:<id>"`) or app ID from a folder / All Apps.
+    pub item: String,
+    pub is_folder: bool,
+    /// True once an icon dragged from an open folder leaves the folder popup.
+    pub extracted_from_folder: bool,
+    /// Pointer offset from the tile's top-left corner in DIP.
+    pub grip: (f32, f32),
+    /// Top-left position of the floating ghost on its monitor in physical pixels.
+    pub at_px: (f32, f32),
+    /// Last pointer X in DIP for velocity-based tilt.
+    pub last_x: f32,
+    /// Preview reorder/insert slot index.
+    pub hover_slot: Option<usize>,
+    /// Candidate `(token, is_folder)` waiting for dwell timer.
+    pub dwell_candidate: Option<(String, bool)>,
+    /// Earliest instant when `dwell_candidate` may promote to `merge_target` (prevents same-frame timer races).
+    pub dwell_until: Option<Instant>,
+    /// Confirmed `(token, is_folder)` merge target showing the halo.
+    pub merge_target: Option<(String, bool)>,
 }
 
 impl What {
@@ -495,6 +580,7 @@ impl State {
         let now = os::util::local_now();
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
+            discord: Default::default(),
             cfg,
             look,
             accent,
@@ -535,6 +621,7 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            app_turned: None,
             tray: vec![],
             tray_pointed: None,
             tray_focused: None,
@@ -573,6 +660,14 @@ impl State {
             scope: Scope::All,
             claude_ready: false,
             autostart: false,
+            start_drag: None,
+        }
+    }
+    pub fn folder_title(&self, f: &smooth_core::start::StartFolder) -> String {
+        if f.name.trim().is_empty() {
+            smooth_core::i18n::tr("Folder").into()
+        } else {
+            f.name.clone()
         }
     }
     pub fn today(&self) -> Date {
@@ -617,13 +712,18 @@ impl State {
         app.or_else(|| self.apps.iter().find(|a| !name.is_empty() && a.name == *name)).map_or(id, |a| &a.id).clone()
     }
     pub fn app_name(&self, id: &str) -> String {
-        if let Some(a) = self.app(id) {
+        if let Some(a) = self.base_app(id) {
             return a.name.clone();
         }
         self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
+    }
+    /// The installed app a bar id belongs to, following a browser profile's dotted suffix back to it
+    /// (`Brave.Profile 2` is the `Brave` app). The app itself when the id is its own.
+    pub fn base_app(&self, id: &str) -> Option<&os::apps::App> {
+        self.app(id).or_else(|| self.apps.iter().filter(|a| id.strip_prefix(a.id.as_str()).is_some_and(|r| r.starts_with('.'))).max_by_key(|a| a.id.len()))
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
@@ -669,10 +769,12 @@ impl State {
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
-        if !self.own_only(monitor) {
-            return self.tasks.clone();
-        }
-        smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
+        let here = |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor);
+        let shown = if self.own_only(monitor) { smooth_core::tasks::only(&self.tasks, monitor == self.main, here) } else { self.tasks.clone() };
+        smooth_core::tasks::with_screen_pins(shown, &self.tasks, self.screen_pins(monitor), here)
+    }
+    pub fn screen_pins(&self, monitor: isize) -> &[String] {
+        self.displays.iter().find(|m| m.id == monitor).map_or(&[], |m| self.cfg.bar.screen_pins(&m.key))
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
@@ -688,7 +790,11 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
+        // Of the two volume readouts, whichever came last.
+        let turned = self.app_turned.as_ref().map(|t| t.until).filter(|t| *t > now);
+        if turned.is_some() && turned > self.volume_until {
+            Pill::AppVolume
+        } else if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.

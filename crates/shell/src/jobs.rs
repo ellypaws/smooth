@@ -23,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 /// Everything that arrives from other threads.
 pub enum Msg {
     Key(os::keys::Key),
+    Discord(smooth_core::discord::View),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Levels([f32; os::audio::BANDS]),
@@ -34,6 +35,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     Tray(os::tray::Event),
     Windows(os::wins::Change),
+    Opening(os::opening::Step),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
@@ -304,6 +306,15 @@ pub fn files(link: &Link, query: String) {
         const MAX: usize = 8;
         // Something else may be typed in the meantime.
         let current = || QUERY.load(SeqCst) == turn;
+        if let Some(hits) = os::files::everything(&query, MAX) {
+            if current() {
+                link.send(Msg::Files(query, hits));
+            }
+            return;
+        }
+        if !current() {
+            return;
+        }
         let mut hits = os::files::search(&query, MAX).unwrap_or_default();
         if current() {
             link.send(Msg::Files(query.clone(), hits.clone()));

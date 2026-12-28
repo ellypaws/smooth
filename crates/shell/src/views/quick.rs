@@ -530,6 +530,12 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
         let mut top = r.cut_top(24.0);
         ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, top.cut_right(64.0), 11.5, 400, c.dim);
         ui.text(&name, top, 12.5, 600, c.text);
+        if let Some(channel) = s.channel {
+            let used = ui.p.measure(&name, 12.5, 600) + 8.0;
+            if used < top.w {
+                ui.text(channel.name(), rect(top.x + used, top.y, top.w - used, top.h), 11.5, 400, c.faint);
+            }
+        }
         let line = r.cut_top(18.0);
         let v = if s.muted { 0.0 } else { s.volume };
         let b = rect(line.x, line.cy() - 3.0, line.w, 6.0);
@@ -556,7 +562,7 @@ mod tests {
         st.mixer = true;
         assert_eq!(size(&st, ctx, Quick::Main), closed);
         assert_eq!(session_height(&st), 56.0);
-        st.sound.sessions = vec![smooth_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true }; 10];
+        st.sound.sessions = vec![smooth_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true, channel: None }; 10];
         assert_eq!(size(&st, ctx, Quick::Main), closed);
         assert_eq!(session_height(&st), 560.0);
     }

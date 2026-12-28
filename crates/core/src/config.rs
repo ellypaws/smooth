@@ -117,6 +117,7 @@ pub enum Island {
     Wallpaper,
     Tray,
     ShowDesktop,
+    Discord,
 }
 
 impl Island {
@@ -134,6 +135,7 @@ impl Island {
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::Discord,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -154,6 +156,14 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub discord: DiscordCfg,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordCfg {
+    /// The user's own application in the developer portal. Public, not a secret.
+    pub application_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,6 +200,8 @@ pub struct Look {
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
+    /// New windows come out of the icon of their app.
+    pub open_from_icon: bool,
     pub marquee: bool,
     pub album_colour: bool,
 }
@@ -214,6 +226,10 @@ pub struct Bar {
     pub hide: Hide,
     /// Distance from the screen edge that shows a hidden bar, in device-independent pixels.
     pub reach: f32,
+    /// Width at each end of the top edge that never calls a hidden bar, so the window below gets the pointer
+    /// and the clicks. In device-independent pixels.
+    pub corner_left: f32,
+    pub corner_right: f32,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
@@ -228,10 +244,16 @@ pub struct Bar {
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    /// Apps moved to a Start category by hand, by app id.
+    pub start_categories: BTreeMap<String, crate::categories::Category>,
+    /// All apps in Start as one list instead of by category.
+    pub start_grid: bool,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
     /// Where the other icons are. The popup opens from a button next to the pinned ones.
     pub hidden_tray: HiddenTray,
+    /// Folders among the pins of Start. Last, as TOML wants lists of tables after plain values.
+    pub start_folders: Vec<crate::start::StartFolder>,
 }
 
 /// The islands of a bar, their order, and which are in the left and right sections.
@@ -310,9 +332,14 @@ pub struct ScreenBar {
     pub disabled: bool,
     pub edge: Option<Edge>,
     pub reach: Option<f32>,
+    pub corner_left: Option<f32>,
+    pub corner_right: Option<f32>,
     pub islands: Option<Islands>,
     pub hide: Option<Hide>,
     pub step_aside: Option<bool>,
+    /// Apps pinned to this screen alone, on top of the shared pins.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<String>,
 }
 
 /// Where a dragged tray icon would go.
@@ -331,6 +358,17 @@ impl Bar {
     fn of<T>(&self, key: &str, main: bool, get: impl Fn(&ScreenBar) -> Option<T>) -> Option<T> {
         self.screens.get(key).and_then(&get).or_else(|| if main { None } else { get(&self.others) })
     }
+    pub fn screen_pins(&self, key: &str) -> &[String] {
+        self.screens.get(key).map_or(&[], |s| &s.pins)
+    }
+    pub fn pin_on_screen(&mut self, key: &str, id: &str, on: bool) {
+        let pins = &mut self.screens.entry(key.to_owned()).or_default().pins;
+        pins.retain(|p| p != id);
+        if on {
+            pins.push(id.to_owned());
+        }
+        self.screens.retain(|_, s| *s != ScreenBar::default());
+    }
     pub fn hide_on(&self, key: &str, main: bool) -> Hide {
         self.of(key, main, |s| s.hide).unwrap_or(self.hide)
     }
@@ -339,6 +377,27 @@ impl Bar {
     }
     pub fn reach_on(&self, key: &str, main: bool) -> f32 {
         self.of(key, main, |s| s.reach).unwrap_or(self.reach)
+    }
+    /// The free widths of the left and right corner. A bottom bar has no window buttons under it.
+    pub fn corners_on(&self, key: &str, main: bool) -> (f32, f32) {
+        if self.edge_on(key, main) != Edge::Top {
+            return (0.0, 0.0);
+        }
+        (self.corner_on(key, main, false), self.corner_on(key, main, true))
+    }
+    pub fn corner_on(&self, key: &str, main: bool, right: bool) -> f32 {
+        if right {
+            self.of(key, main, |s| s.corner_right).unwrap_or(self.corner_right)
+        } else {
+            self.of(key, main, |s| s.corner_left).unwrap_or(self.corner_left)
+        }
+    }
+    pub fn set_corner(&mut self, right: bool, v: f32, scope: &Scope, main_key: &str) {
+        if right {
+            self.corner_right = self.put(v, self.corner_right, scope, main_key, |s| &mut s.corner_right);
+        } else {
+            self.corner_left = self.put(v, self.corner_left, scope, main_key, |s| &mut s.corner_left);
+        }
     }
     fn shared(&self) -> Islands {
         Islands { order: self.order.clone(), left: self.left.clone(), right: self.right.clone() }
@@ -497,6 +556,9 @@ impl Bar {
     pub const REACH_MIN: f32 = 2.0;
     /// The height of the bar.
     pub const REACH_MAX: f32 = 58.0;
+    /// Minimize, maximize and close together.
+    pub const CORNER_RIGHT: f32 = 138.0;
+    pub const CORNER_MAX: f32 = 400.0;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -603,6 +665,7 @@ impl Default for Look {
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
+            open_from_icon: true,
             marquee: true,
             album_colour: true,
         }
@@ -623,6 +686,8 @@ impl Default for Bar {
             floating_panels: false,
             hide: Hide::Never,
             reach: Bar::REACH_MIN,
+            corner_left: 0.0,
+            corner_right: Bar::CORNER_RIGHT,
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
@@ -634,8 +699,11 @@ impl Default for Bar {
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            start_categories: BTreeMap::new(),
+            start_grid: false,
             tray_pins: vec![],
             hidden_tray: HiddenTray::Quick,
+            start_folders: vec![],
         }
     }
 }
@@ -722,6 +790,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            discord: section(&t, "discord"),
         };
         c.repair();
         c
@@ -743,6 +812,9 @@ impl Config {
             // The pill and the clock are optional on individual screens.
             s.islands.iter_mut().for_each(|i| i.repair(&[(Island::Apps, usize::MAX)]));
             s.reach = s.reach.filter(|r| r.is_finite()).map(|r| r.clamp(Bar::REACH_MIN, Bar::REACH_MAX).round());
+            for c in [&mut s.corner_left, &mut s.corner_right] {
+                *c = c.filter(|c| c.is_finite()).map(|c| c.clamp(0.0, Bar::CORNER_MAX).round());
+            }
         }
         if self.bar.tray_popup() {
             // Its button is on the tray island.
@@ -752,11 +824,15 @@ impl Config {
         self.look.shadow = if self.look.shadow.is_finite() { self.look.shadow.clamp(0.0, 1.0) } else { 1.0 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         self.bar.reach = if self.bar.reach.is_finite() { self.bar.reach.clamp(Bar::REACH_MIN, Bar::REACH_MAX).round() } else { Bar::REACH_MIN };
+        for (c, unset) in [(&mut self.bar.corner_left, 0.0), (&mut self.bar.corner_right, Bar::CORNER_RIGHT)] {
+            *c = if c.is_finite() { c.clamp(0.0, Bar::CORNER_MAX).round() } else { unset };
+        }
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        crate::start::repair(&mut self.bar.start_pins, &mut self.bar.start_folders);
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -901,11 +977,21 @@ mod tests {
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
+        c.bar.start_pins = Some(vec!["folder:f1".into(), "c".into()]);
+        c.bar.start_folders = vec![crate::start::StartFolder { id: "f1".into(), name: "Tools".into(), apps: vec!["a".into(), "b".into()] }];
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         c.bar.floating_panels = true;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn start_folders_partial_toml_is_tolerant() {
+        let c = Config::parse("[bar]\nstart_pins = [\"folder:f1\", \"c\"]\n\n[[bar.start_folders]]\nid = \"f1\"\napps = [\"a\", \"b\"]\n");
+        assert_eq!(c.bar.start_folders.len(), 1);
+        assert_eq!(c.bar.start_folders[0].name, "");
+        assert_eq!(c.bar.start_folders[0].apps, vec!["a", "b"]);
     }
 
     #[test]

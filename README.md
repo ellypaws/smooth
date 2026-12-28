@@ -33,9 +33,12 @@ three speeds.
 **The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
 notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
 
-- player with seeking, timer and focus mode;
+- player with seeking, mute and per-app volume, plus a timer and focus mode;
 - stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
+
+Drag the volume slider or scroll over it to adjust the player. Click the speaker to mute it. If Smooth cannot match the
+player to a single app, the card offers a shortcut to the volume mixer.
 
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
@@ -48,6 +51,10 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 **Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
+
+For files and folders, Smooth uses [Everything](https://www.voidtools.com/) 1.4.1 or later when its desktop app is running
+and its index is ready. It talks to the app through local IPC. If Everything is unavailable, Smooth uses the Windows index.
+Turn off *Settings → Start and search → Find files* to disable both.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
@@ -65,7 +72,7 @@ mode, colour picker, night light, and the icons other programs keep in the notif
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
 Colours follow the wallpaper. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,
-and no movement when Windows is told to show no animations.
+and no movement when Windows is told to show no animations. New windows come out of their icon on the bar.
 
 **Languages:** English, Čeština, Deutsch, Español, Français, Italiano, Magyar, Polski, Português, Tiếng Việt, Türkçe, Русский, 日本語,
 简体中文, 繁體中文 and 한국어. Smooth follows the display language of Windows, or the one you choose under *Settings → General*. A better word

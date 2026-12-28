@@ -7,6 +7,7 @@ use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Edge, Island, TrayDrop, WallpaperClick};
 use smooth_core::date::{countdown, minutes, Date};
+use smooth_core::discord::{Auth, Channel, Choice, ClientView, Mic};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
@@ -144,7 +145,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             WallpaperClick::Desktop => Some((tr("Show desktop").into(), Act::ShowDesktop)),
         },
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray => None,
+        Island::Status | Island::Apps | Island::Tray | Island::Discord => None,
     }
 }
 
@@ -308,6 +309,75 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
+/// The name a client is signed in with.
+pub fn account(c: &ClientView) -> &str {
+    c.user.as_ref().map_or("Discord", |u| u.global_name.as_deref().unwrap_or(&u.username))
+}
+pub fn channel_name(c: &Channel) -> &str {
+    if c.name.is_empty() {
+        tr("Direct call")
+    } else {
+        &c.name
+    }
+}
+/// Cannot be silenced or heard as asked.
+pub fn client_failed(c: &ClientView) -> bool {
+    c.mic == Mic::Failed || c.auth == Auth::SignedOut && c.user.is_some()
+}
+fn short(s: &str, most: usize) -> String {
+    match s.char_indices().nth(most) {
+        Some(_) => s.chars().take(most - 1).chain(['…']).collect(),
+        None => s.into(),
+    }
+}
+
+/// A chip for each Discord client, the one that hears you filled. Nothing at all without a client.
+fn discord(f: &mut Flow, st: &State) {
+    let view = &st.discord;
+    if view.clients.is_empty() {
+        return;
+    }
+    let (c, from) = (f.c, f.x);
+    f.gap(5.0);
+    for (n, client) in view.clients.iter().enumerate() {
+        f.gap(if n > 0 { 4.0 } else { 0.0 });
+        let live = client.chosen;
+        let failed = client_failed(client);
+        let speaking = client.channel.iter().flat_map(|c| &c.people).any(|p| p.speaking);
+        let label = if live { short(client.channel.as_ref().map_or(tr("No channel"), channel_name), 18) } else { short(account(client), 10) };
+        let w = f.sh.measure(&label, 12.5, 600, None).0.ceil() + 1.0;
+        f.add(w + 28.0, |ui, r| {
+            let q = rect(r.x, r.y + 7.0, r.w, r.h - 14.0);
+            let (back, text) = match (failed, live) {
+                (true, _) => (c.bad.alpha(if live { 0.9 } else { 0.35 }), if live { c.on_accent } else { c.text }),
+                (false, true) => (c.accent, c.on_accent),
+                (false, false) => (c.track, c.dim),
+            };
+            ui.p.fill(q, q.h / 2.0, back);
+            if speaking {
+                ui.p.circle(q.x + 8.0, q.cy(), 3.0, c.good);
+            }
+            ui.center(&label, q, 12.5, 600, text);
+            // A click talks there. The chip that is live already, or cannot be, opens the panel.
+            let panel = What::Widget(Island::Discord);
+            let act = match &client.user {
+                Some(u) if !live && client.auth == Auth::SignedIn => Act::Discord(DiscordAct::Choose(Choice::Live(u.id.clone()))),
+                _ => Act::Toggle(panel.clone()),
+            };
+            let hint = if matches!(act, Act::Discord(_)) { format!("{}: {}", tr("Talk here"), account(client)) } else { account(client).to_string() };
+            let s = ui.spot(q, &hint, q.h / 2.0, act);
+            s.alt = Act::Toggle(panel);
+            s.tip = Some(hint);
+        });
+    }
+    f.gap(5.0);
+    if view.unsafe_ {
+        if let Some(ui) = &mut f.ui {
+            ui.p.stroke(rect(from + 1.0, 1.0, f.x - from - 2.0, f.h - 2.0), f.h / 2.0 - 1.0, 1.5, c.bad);
+        }
+    }
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -315,6 +385,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Discord => return discord(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
@@ -529,7 +600,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
             let icon = rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 1.0, icon, icon);
-            let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
+            // A browser profile has no icon of its own; it borrows the browser's.
+            let key = match st.cfg.bar.icons.get(&t.id) {
+                Some(k) => k.as_str(),
+                None => st.base_app(&t.id).map_or(t.id.as_str(), |a| a.id.as_str()),
+            };
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
@@ -766,6 +841,21 @@ fn pill(f: &mut Flow, st: &State) {
             f.sized(&percent(v), "100%", 13.0, 600, c.text);
             f.gap(16.0);
         }
+        Pill::AppVolume => {
+            let Some(t) = &st.app_turned else { return };
+            f.gap(16.0);
+            f.icon(g::SPEAKER, 16.0, c.text);
+            f.gap(12.0);
+            for (i, (text, changed)) in turned_parts(t).into_iter().enumerate() {
+                if i > 0 {
+                    f.gap(6.0);
+                    f.text("·", 13.0, 400, c.faint);
+                    f.gap(6.0);
+                }
+                f.text(&text, 13.0, 600, if changed || i == 0 { c.text } else { c.dim });
+            }
+            f.gap(18.0);
+        }
         Pill::Next(start, title) => {
             let min = (start - st.now + 59) / 60;
             f.gap(16.0);
@@ -778,6 +868,22 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(18.0);
         }
     }
+}
+
+/// The app, its channel and its own volume, each with whether it is what the wheel changed.
+fn turned_parts(t: &AppTurned) -> Vec<(String, bool)> {
+    let w = &t.wheel;
+    let level = |v: f32, muted: bool| if muted { tr("Muted").to_string() } else { percent(v) };
+    let mut out = vec![(t.name.clone(), false)];
+    if let Some((channel, v, muted)) = w.channel {
+        out.push((format!("{} {}", channel.name(), level(v, muted)), !w.own));
+    }
+    out.push((format!("{} {}", tr("App"), level(w.app, w.muted)), w.own));
+    out
+}
+/// The same in one line, for a tooltip.
+pub fn turned_text(t: &AppTurned) -> String {
+    turned_parts(t).into_iter().map(|p| p.0).collect::<Vec<_>>().join(" · ")
 }
 
 /// `482913` → `482 913`.

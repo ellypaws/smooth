@@ -28,6 +28,8 @@ pub struct App {
     /// The folder of a package or a game.
     pub place: String,
     pub remove: Remove,
+    /// Who made the program, as its file says; empty when unknown.
+    pub publisher: String,
 }
 
 fn prop(i: &IShellItem2, k: &PROPERTYKEY) -> String {
@@ -92,6 +94,10 @@ pub fn installed() -> Vec<App> {
         !(t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e)))
     });
     let entries = Entries::new(entries());
+    // Only local programs: asking one on a network drive could take long.
+    for a in v.iter_mut().filter(|a| a.target.get(1..3) == Some(":\\")) {
+        a.publisher = crate::wins::company(&a.target).unwrap_or_default();
+    }
     let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase() + "\\";
     for a in v.iter_mut().filter(|a| !a.id.contains('!')) {
         // What only starts a part of Windows can still have been installed.

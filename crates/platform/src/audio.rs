@@ -1,9 +1,11 @@
 //! Volume, outputs, per-app volume, and the live levels behind the music animation. While SteelSeries Sonar is in stream
-//! mode, the main volume is its monitoring master.
+//! mode, the main volume is its monitoring master, and each program also has the monitoring volume of its channel.
 #![allow(non_snake_case)] // for `IPolicyConfig`, whose names are not ours
-use crate::sonar::Sonar;
+use crate::sonar::{Mix, Sonar};
 use crate::util::{process_path, take};
 use crate::Post;
+use smooth_core::sonar::{endpoint, home_endpoint, plays_through, Channel, Levels};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -27,6 +29,20 @@ pub struct Session {
     pub volume: f32,
     pub muted: bool,
     pub playing: bool,
+    /// The Sonar channel it plays to.
+    pub channel: Option<Channel>,
+}
+/// What the last turn of the wheel over an app changed, with the values it left behind.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wheeled {
+    /// Counts the turns, so that each one is news.
+    pub turn: u32,
+    pub exe: String,
+    pub channel: Option<(Channel, f32, bool)>,
+    pub app: f32,
+    pub muted: bool,
+    /// The app's own volume changed, not the channel's.
+    pub own: bool,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Sound {
@@ -36,6 +52,9 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// Monitoring volume and mute of Sonar's channels, in the order of `Channel::ALL`. Only in stream mode.
+    pub channels: Levels,
+    pub wheel: Option<Wheeled>,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -47,6 +66,16 @@ pub enum Cmd {
     Device(String),
     Session(String, f32),
     SessionMute(String, bool),
+    Channel(Channel, f32),
+    ChannelMute(Channel, bool),
+    /// The wheel over an app: the channel it plays to, or with `own` its own volume. `exes` are the programs of its
+    /// windows and shortcut, `package` its folder.
+    Wheel {
+        exes: Vec<String>,
+        package: String,
+        steps: i32,
+        own: bool,
+    },
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
 }
@@ -170,15 +199,106 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     let mut out: Vec<Session> = vec![];
     for (c, v, exe) in controls(d).unwrap_or_default() {
         unsafe {
-            let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
+            let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: playing(&c), channel: None };
             match out.iter_mut().find(|o| o.exe == s.exe) {
                 Some(o) => o.playing |= s.playing,
                 None => out.push(s),
             }
         }
     }
-    out.sort_by_key(|s| (s.exe.is_empty(), !s.playing, s.exe.to_lowercase()));
+    order(&mut out);
     out
+}
+fn playing(c: &IAudioSessionControl2) -> bool {
+    unsafe { c.GetState().is_ok_and(|s| s == AudioSessionStateActive) }
+}
+fn order(v: &mut [Session]) {
+    v.sort_by_key(|s| (s.exe.is_empty(), !s.playing, s.exe.to_lowercase()));
+}
+
+/// A program's session on one of the outputs.
+struct Open {
+    exe: String,
+    endpoint: String,
+    active: bool,
+    volume: ISimpleAudioVolume,
+}
+impl Open {
+    fn level(&self) -> (f32, bool) {
+        unsafe { (self.volume.GetMasterVolume().unwrap_or(1.0), self.volume.GetMute().is_ok_and(|m| m.as_bool())) }
+    }
+}
+/// The sessions of every output, because a program can be sent to any of them. Smooth's own are left out, and system
+/// sounds count on the usual output only.
+fn everywhere(e: &IMMDeviceEnumerator, list: &[Device], usual: &str) -> Vec<Open> {
+    let mut out = vec![];
+    for d in list {
+        let id = HSTRING::from(&d.id);
+        let Ok(device) = (unsafe { e.GetDevice(PCWSTR(id.as_ptr())) }) else { continue };
+        for (c, volume, exe) in controls(&device).unwrap_or_default() {
+            let ours = unsafe { c.GetProcessId() }.is_ok_and(|p| p == std::process::id()) && !exe.is_empty();
+            if !ours && (!exe.is_empty() || d.id == usual) {
+                out.push(Open { exe, endpoint: d.id.clone(), active: playing(&c), volume });
+            }
+        }
+    }
+    out
+}
+
+/// What decides which output a program counts as being on.
+struct Routes<'a> {
+    usual: &'a str,
+    sonar: &'a [(String, Option<Channel>)],
+    /// The output picked last time for each program.
+    last: &'a mut HashMap<String, String>,
+}
+impl Routes<'_> {
+    fn home<'o>(&mut self, exe: &str, open: &'o [Open]) -> Option<&'o Open> {
+        let on: Vec<_> = open.iter().filter(|o| o.exe == exe).map(|o| (o.endpoint.as_str(), o.active)).collect();
+        let at = home_endpoint(&on, self.last.get(exe).map(String::as_str), self.usual, self.sonar)?;
+        self.last.insert(exe.to_string(), at.to_string());
+        // One output can hold several sessions of a program; the playing one speaks for them.
+        open.iter().filter(|o| o.exe == exe && o.endpoint == at).min_by_key(|o| !o.active)
+    }
+    /// One entry for each program, as it is on its home output.
+    fn programs(&mut self, open: &[Open]) -> Vec<Session> {
+        let mut out: Vec<Session> = vec![];
+        for o in open {
+            if out.iter().any(|s| s.exe == o.exe) {
+                continue;
+            }
+            let Some(home) = self.home(&o.exe, open) else { continue };
+            let (volume, muted) = home.level();
+            let playing = open.iter().any(|x| x.exe == o.exe && x.active);
+            out.push(Session { exe: o.exe.clone(), volume, muted, playing, channel: endpoint(self.sonar, &home.endpoint).flatten() });
+        }
+        order(&mut out);
+        out
+    }
+    /// Where a change to a program goes: every output it plays on, or else its home.
+    fn targets<'o>(&mut self, exe: &str, open: &'o [Open]) -> Vec<&'o Open> {
+        let Some(home) = self.home(exe, open) else { return vec![] };
+        let active: Vec<_> = open.iter().filter(|o| o.exe == exe && o.active).collect();
+        open.iter().filter(|o| o.exe == exe && if active.is_empty() { o.endpoint == home.endpoint } else { active.iter().any(|a| a.endpoint == o.endpoint) }).collect()
+    }
+    fn set_volume(&mut self, exe: &str, open: &[Open], x: f32) {
+        for o in self.targets(exe, open) {
+            unsafe {
+                let _ = o.volume.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
+                let _ = o.volume.SetMute(false, std::ptr::null());
+            }
+        }
+    }
+}
+
+/// What the wheel changes: the channel, or `true` for the app's own volume. `level` is the channel's, if Sonar gave
+/// one. An app on a Sonar device is never turned down in Windows by mistake, because viewers would hear that.
+fn wheel_turns(own: bool, level: bool, on_sonar: bool, classic: bool) -> Option<bool> {
+    match (own, level) {
+        (true, _) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => (!on_sonar || classic).then_some(true),
+    }
 }
 
 /// Tracks which programs use a microphone.
@@ -222,6 +342,12 @@ impl Ears {
     }
 }
 
+/// Set one channel. After a refusal it counts as unknown until it is read again.
+fn set_channel(sonar: &mut Sonar, channels: &mut Levels, c: Channel, to: impl Fn((f32, bool)) -> (f32, bool)) {
+    let Some(from) = channels[c as usize] else { return };
+    let to = to(from);
+    channels[c as usize] = sonar.set_channel(c, from, to).then_some(to);
+}
 /// Change the volume by hundredths, rounded to a whole one.
 fn stepped(now: f32, by: i32) -> f32 {
     ((now * 100.0).round() + by as f32) / 100.0
@@ -244,6 +370,8 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let mut last = Sound::default();
         let mut watch = false;
         let mut sonar = Sonar::default();
+        let mut homes = HashMap::new();
+        let mut wheel: Option<Wheeled> = None;
         let mut next = Cmd::Refresh;
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
@@ -262,10 +390,23 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 }
             }
             // Read every time, because SteelSeries GG does not report changes to the mode or volume.
-            // Only when a Sonar device is the output. Any other output uses the Windows volume.
+            // Only when a Sonar device is the output, or one is in play. Any other output uses the Windows volume.
             let list = devices(&e).unwrap_or_default();
-            let mixed = list.iter().any(|d| d.id == id && smooth_core::sonar::plays_through(&d.name));
-            let mut master = if mixed { sonar.master() } else { None };
+            let on_sonar = |id: &str| list.iter().any(|d| d.id == id && plays_through(&d.name));
+            let mixed = on_sonar(&id);
+            let by_app = matches!(next, Cmd::Session(..) | Cmd::SessionMute(..) | Cmd::Wheel { .. });
+            let mut open_sessions = if watch || by_app { everywhere(&e, &list, &id) } else { vec![] };
+            let by_channel = matches!(next, Cmd::Channel(..) | Cmd::ChannelMute(..));
+            let asked = mixed || by_channel || open_sessions.iter().any(|o| on_sonar(&o.endpoint));
+            let mix = if asked { sonar.mix() } else { Mix::Silent };
+            let sonar_named: Vec<&str> = list.iter().filter(|d| plays_through(&d.name)).map(|d| d.id.as_str()).collect();
+            let ends = if asked { sonar.endpoints(&sonar_named).to_vec() } else { vec![] };
+            // What Sonar streams from is never touched.
+            open_sessions.retain(|o| endpoint(&ends, &o.endpoint) != Some(None));
+            let (mut master, mut channels) = match mix {
+                Mix::Stream(m, c) => (mixed.then_some(m), c),
+                _ => (None, Levels::default()),
+            };
             let mut taken = false;
             if let Some((volume, muted)) = master {
                 let to = |x: f32| Some((x.clamp(0.0, 1.0), x <= 0.001));
@@ -280,7 +421,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     master = taken.then_some(wanted);
                 }
             }
-            if let Some((d, v, _)) = &open {
+            if let Some((_, v, _)) = &open {
                 // Fall back to Windows if Sonar did not accept the change.
                 match if taken { &Cmd::Refresh } else { &next } {
                     Cmd::Volume(x) => {
@@ -297,21 +438,56 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let m = v.GetMute().is_ok_and(|m| m.as_bool());
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
-                    Cmd::Session(exe, x) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
-                            let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
-                            let _ = s.SetMute(false, std::ptr::null());
-                        }
-                    }
-                    Cmd::SessionMute(exe, m) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
-                            let _ = s.SetMute(*m, std::ptr::null());
-                        }
-                    }
                     _ => {}
                 }
             }
+            let mut routes = Routes { usual: &id, sonar: &ends, last: &mut homes };
             match &next {
+                Cmd::Channel(c, x) => set_channel(&mut sonar, &mut channels, *c, |_| (x.clamp(0.0, 1.0), *x <= 0.001)),
+                Cmd::ChannelMute(c, m) => set_channel(&mut sonar, &mut channels, *c, |from| (from.0, *m)),
+                Cmd::Session(exe, x) => routes.set_volume(exe, &open_sessions, *x),
+                Cmd::SessionMute(exe, m) => {
+                    for o in routes.targets(exe, &open_sessions) {
+                        let _ = o.volume.SetMute(*m, std::ptr::null());
+                    }
+                }
+                Cmd::Wheel { exes, package, steps, own } => {
+                    let programs = smooth_core::tasks::app_audio(open_sessions.iter().map(|o| o.exe.as_str()), exes, package);
+                    // The one that plays, if the app has several.
+                    let lead = programs.iter().filter_map(|p| routes.home(p, &open_sessions)).min_by_key(|o| !o.active);
+                    if let Some(lead) = lead {
+                        let channel = endpoint(&ends, &lead.endpoint).flatten();
+                        let level = channel.and_then(|c| channels[c as usize]);
+                        if let Some(app) = wheel_turns(*own, level.is_some(), on_sonar(&lead.endpoint), mix == Mix::Classic) {
+                            let (volume, muted) = lead.level();
+                            let mut told = Wheeled {
+                                turn: wheel.as_ref().map_or(1, |w| w.turn.wrapping_add(1)),
+                                exe: lead.exe.clone(),
+                                channel: channel.zip(level).map(|(c, l)| (c, l.0, l.1)),
+                                app: volume,
+                                muted,
+                                own: app,
+                            };
+                            if app {
+                                (told.app, told.muted) = (stepped(volume, *steps).clamp(0.0, 1.0), false);
+                            } else if let Some(x) = told.channel.as_mut() {
+                                x.1 = stepped(x.1, *steps).clamp(0.0, 1.0);
+                                x.2 = x.1 <= 0.001;
+                            }
+                            wheel = Some(told.clone());
+                            // Said before it is written, because Sonar can take most of a second.
+                            last.wheel = wheel.clone();
+                            post(last.clone());
+                            if app {
+                                for p in &programs {
+                                    routes.set_volume(p, &open_sessions, told.app);
+                                }
+                            } else if let Some((c, x, m)) = told.channel {
+                                set_channel(&mut sonar, &mut channels, c, |_| (x, m));
+                            }
+                        }
+                    }
+                }
                 Cmd::Device(id) => {
                     if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
                         let id = HSTRING::from(id);
@@ -323,13 +499,11 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: list, ..Default::default() };
-            if let Some((d, v, _)) = &open {
+            let sessions = if watch { routes.programs(&open_sessions) } else { vec![] };
+            let mut now = Sound { device: id, devices: list, sessions, channels, wheel: wheel.clone(), ..Default::default() };
+            if let Some((_, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
-                if watch {
-                    now.sessions = sessions(d);
-                }
             }
             if let Some(m) = master {
                 (now.volume, now.muted) = m;
@@ -337,6 +511,10 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             if now != last {
                 last = now.clone();
                 post(now);
+            }
+            // The list is only complete once watching has started.
+            if matches!(next, Cmd::Watch(true)) {
+                kept.get_or_insert(Cmd::Refresh);
             }
             next = match kept.take() {
                 Some(c) => c,
@@ -352,7 +530,11 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     (_, Cmd::Refresh) => {}
                     (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
                     (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
+                    (Cmd::Channel(a, _), Cmd::Channel(b, _)) if a == b => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
+                    (Cmd::Wheel { exes, package, steps, own }, Cmd::Wheel { exes: e, steps: more, own: o, .. }) if exes == e && own == o => {
+                        next = Cmd::Wheel { exes: exes.clone(), package: package.clone(), steps: steps + more, own: *own }
+                    }
                     _ => {
                         kept = Some(c);
                         break;
@@ -605,8 +787,20 @@ mod tests {
         assert!(v[0] < 0.3, "{v:?}");
     }
     #[test]
+    fn the_wheel_never_changes_the_wrong_volume() {
+        // In stream mode: the channel, or with shift the app.
+        assert_eq!(wheel_turns(false, true, true, false), Some(false));
+        assert_eq!(wheel_turns(true, true, true, false), Some(true));
+        // A real device and classic mode have no channel to turn.
+        assert_eq!(wheel_turns(false, false, false, false), Some(true));
+        assert_eq!(wheel_turns(false, false, true, true), Some(true));
+        // On a Sonar device without an answer only shift does anything.
+        assert_eq!(wheel_turns(false, false, true, false), None);
+        assert_eq!(wheel_turns(true, false, true, false), Some(true));
+    }
+    #[test]
     fn the_player_decides_which_output() {
-        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing };
+        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing, channel: None };
         let spotify = [s(r"C:\Apps\Spotify\Spotify.exe", true)];
         let game = [s(r"C:\Games\game.exe", true)];
         let app = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";

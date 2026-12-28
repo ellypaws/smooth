@@ -5,12 +5,15 @@ use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, tr, weekday_short};
+use smooth_core::sonar::Channel;
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+/// The row for the Sonar channel of the player, under the rest of the music card.
+const CHANNEL: f32 = 30.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -42,7 +45,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
     if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
+        y += media_height(st) + 10.0;
     }
     if h.timer {
         y += 52.0 + 10.0;
@@ -79,7 +82,7 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if h.media && st.track.is_some() {
-        media(ui, a.cut_top(116.0));
+        media(ui, a.cut_top(media_height(st)));
         a.cut_top(10.0);
     }
     if h.timer {
@@ -128,6 +131,17 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
+fn media_height(st: &State) -> f32 {
+    116.0 + if player_channel(st).is_some() { CHANNEL } else { 0.0 }
+}
+
+/// The channel the player is on, with its monitoring volume and mute. Only Sonar in stream mode has them.
+fn player_channel(st: &State) -> Option<(Channel, f32, bool)> {
+    let channel = player_session(st, &st.track.as_ref()?.app)?.channel?;
+    let (volume, muted) = st.sound.channels[channel as usize]?;
+    Some((channel, volume, muted))
+}
+
 fn player_target(st: &State, source: &str) -> Option<Act> {
     if source.is_empty() {
         return None;
@@ -148,6 +162,7 @@ fn media(ui: &mut Ui, r: Rect) {
     let open = player_target(st, &t.app);
     ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(0.26)), (1.0, tint.alpha(0.07))], true);
     let mut a = r.inset(12.0, 12.0);
+    let channel = player_channel(st).map(|c| (c, a.cut_bottom(CHANNEL)));
     let cover = a.cut_left(92.0);
     match &st.cover {
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
@@ -178,7 +193,11 @@ fn media(ui: &mut Ui, r: Rect) {
     let mut keys = a.cut_bottom(32.0);
     let now = t.now();
     if t.duration > 0.0 {
-        let line = rect(a.x, a.y + 3.0, a.w, 14.0);
+        let duration = countdown(t.duration as i64);
+        let width = (ui.p.measure(&duration, 11.5, 400) + 12.0).clamp(42.0, 76.0);
+        ui.text(&countdown(now as i64), a.cut_left(width), 11.5, 400, c.dim);
+        ui.right(&duration, a.cut_right(width), 11.5, 400, c.dim);
+        let line = rect(a.x, a.y + 2.0, a.w, 16.0);
         let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
         let v = (now / t.duration) as f32;
         ui.p.fill(bar, 2.0, c.track);
@@ -190,12 +209,71 @@ fn media(ui: &mut Ui, r: Rect) {
             s.glow = None;
             s.value = v;
         }
-        let w = 56.0;
-        ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
-        ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
     }
     use smooth_platform::media::Cmd;
-    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    transport_keys(ui, keys.cut_left(128.0), t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+    keys.cut_left(12.0);
+    music_volume(ui, keys, &t.app);
+    if let Some(((channel, level, muted), mut row)) = channel {
+        row.cut_left(cover.w + 14.0);
+        let name = channel.name();
+        volume_row(ui, row.inset(0.0, 1.0), Some(name), name, level, muted, Act::MuteChannel(channel, !muted), Slide::Channel(channel));
+    }
+}
+
+fn player_session<'a>(st: &'a State, source: &str) -> Option<&'a smooth_platform::audio::Session> {
+    let app = st.apps.iter().find(|a| a.id.eq_ignore_ascii_case(source));
+    let package = app.map_or("", |a| a.place.trim_end_matches('\\'));
+    let windows = st.wins.iter().flat_map(|w| {
+        let owner = st.owner.get(&w.hwnd).map_or("", String::as_str);
+        [(w.aumid.as_str(), w.exe.as_str()), (owner, w.exe.as_str())]
+    });
+    let apps = windows.chain(app.map(|a| (a.id.as_str(), a.target.as_str())));
+    let paths = st.sound.sessions.iter().map(|s| s.exe.as_str());
+    let exe = smooth_core::tasks::media_audio(source, paths, apps, package)?;
+    st.sound.sessions.iter().find(|s| s.exe == exe)
+}
+
+fn music_volume(ui: &mut Ui, r: Rect, source: &str) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(s) = player_session(st, source) else {
+        let button = r.inset(0.0, 2.0);
+        ui.p.fill(button, 14.0, c.track);
+        ui.center(tr("Volume mixer"), button, 12.0, 600, c.text);
+        ui.spot(button, tr("Volume mixer"), 14.0, Act::Open(What::Quick(Quick::Sound)));
+        return;
+    };
+    let name = st.app_name(&s.exe);
+    volume_row(ui, r, None, &name, s.volume, s.muted, Act::MuteApp(s.exe.clone(), !s.muted), Slide::App(s.exe.clone()));
+}
+
+/// A mute button, a slider and the level. `tag` is written before the slider, `name` only said.
+#[allow(clippy::too_many_arguments)]
+fn volume_row(ui: &mut Ui, mut r: Rect, tag: Option<&str>, name: &str, level: f32, muted: bool, mute: Act, slide: Slide) {
+    let c = ui.c;
+    let level = level.clamp(0.0, 1.0);
+    let glyph = if muted { g::MUTE } else { g::VOLUME[(level * 3.0).ceil() as usize] };
+    let label = format!("{} · {name}", if muted { tr("Unmute") } else { tr("Mute") });
+    let button = ui.icon_button(r.cut_left(30.0).center(28.0, 28.0), glyph, &label, mute);
+    button.tip = Some(label);
+    button.role = Role::Toggle(muted);
+    if let Some(tag) = tag {
+        r.cut_left(4.0);
+        ui.text(tag, r.cut_left(46.0), 11.5, 500, c.dim);
+    }
+    let ink = if muted { c.faint } else { c.text };
+    ui.right(&super::bar::percent(level), r.cut_right(38.0), 11.5, 500, ink);
+    let line = r.inset(5.0, 4.0);
+    let x = line.x + line.w * level;
+    ui.p.fill(rect(line.x, line.cy() - 2.0, line.w, 4.0), 2.0, c.track);
+    ui.p.fill(rect(line.x, line.cy() - 2.0, (x - line.x).max(4.0), 4.0), 2.0, ink);
+    ui.p.circle(x, line.cy(), 5.0, ink);
+    let label = format!("{} · {name}", tr("Volume"));
+    let spot = ui.spot(line, &label, 0.0, Act::Slide(slide));
+    spot.tip = Some(label);
+    spot.role = Role::Slider;
+    spot.glow = None;
+    spot.value = level;
 }
 
 pub(super) fn transport_keys(
@@ -428,4 +506,37 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
     ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_music_card_has_room_for_a_channel_only_when_the_player_is_on_one() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.track = Some(smooth_platform::media::Track {
+            app: "msedge.exe".into(),
+            title: String::new(),
+            artist: String::new(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 0.0,
+            at: std::time::Instant::now(),
+            can_next: false,
+            can_prev: false,
+            can_seek: false,
+            sources: 1,
+        });
+        assert_eq!(media_height(&st), 116.0);
+        let channel = Some(Channel::Media);
+        st.sound.sessions = vec![smooth_platform::audio::Session { exe: r"C:\Edge\msedge.exe".into(), volume: 0.6, muted: false, playing: true, channel }];
+        // Classic mode or no answer: no monitoring volume to show.
+        assert_eq!(media_height(&st), 116.0);
+        st.sound.channels[Channel::Media as usize] = Some((0.8, false));
+        assert_eq!(media_height(&st), 146.0);
+        assert_eq!(player_channel(&st), Some((Channel::Media, 0.8, false)));
+    }
 }

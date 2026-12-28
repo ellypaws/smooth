@@ -52,7 +52,7 @@ fn class(h: HWND) -> String {
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
-fn cloaked(h: HWND) -> bool {
+pub(crate) fn cloaked(h: HWND) -> bool {
     let mut v = 0u32;
     unsafe {
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut v as *mut _ as _, 4);
@@ -89,10 +89,26 @@ fn on_taskbar(h: HWND) -> bool {
             return false;
         }
         // Apps may ask the taskbar to leave a window out.
-        if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() || cloaked(h) {
+        if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() || cloaked(h) && id(h) != crate::opening::held() {
             return false;
         }
         !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    }
+}
+
+/// Is this new window one of an app, to be worked in? Splash screens and most games have no frame.
+pub(crate) fn opens(h: HWND) -> bool {
+    let style = WINDOW_STYLE(unsafe { GetWindowLongW(h, GWL_STYLE) } as u32);
+    let framed = style.contains(WS_CAPTION) || style.contains(WS_THICKFRAME);
+    framed && !style.contains(WS_MINIMIZE) && on_taskbar(h) && !title(id(h)).is_empty() && fullscreen(id(h)).is_none()
+}
+/// Where a window is, with the invisible edges that are there to be grabbed and without them, and whether it is maximised.
+pub fn frame(h: isize) -> Option<(Rect, Rect, bool)> {
+    unsafe {
+        let (w, mut r, mut q) = (hwnd(h), RECT::default(), RECT::default());
+        GetWindowRect(w, &mut r).ok()?;
+        DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).ok()?;
+        Some((from(r), from(q), IsZoomed(w).as_bool()))
     }
 }
 
@@ -556,6 +572,10 @@ pub fn watch(post: Post<Change>) {
             return;
         }
         let what = match ev {
+            EVENT_OBJECT_UNCLOAKED => {
+                crate::opening::uncloaked(h);
+                Change::List
+            }
             EVENT_SYSTEM_FOREGROUND => {
                 follow(h);
                 Change::Foreground
@@ -574,7 +594,7 @@ pub fn watch(post: Post<Change>) {
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
-                    _ => return,
+                    _ => return crate::opening::appeared(h),
                 }
                 // Explorer may show it as often as we hide it. Whoever hears of it looks again a little later.
                 let now = Instant::now();
@@ -631,8 +651,17 @@ pub fn watch(post: Post<Change>) {
 
 /// A readable name for a program without one: its file description, else the file name.
 pub fn describe(exe: &str) -> String {
+    version_text(exe, "FileDescription").unwrap_or_else(|| file_stem(exe))
+}
+
+/// Who made a program, if it says.
+pub fn company(exe: &str) -> Option<String> {
+    version_text(exe, "CompanyName")
+}
+
+fn version_text(exe: &str, field: &str) -> Option<String> {
     use windows::Win32::Storage::FileSystem::*;
-    let read = || unsafe {
+    unsafe {
         let p = HSTRING::from(exe);
         let n = GetFileVersionInfoSizeW(&p, None);
         if n == 0 {
@@ -645,14 +674,13 @@ pub fn describe(exe: &str) -> String {
             return None;
         }
         let t = std::slice::from_raw_parts(q as *const u16, 2);
-        let key = HSTRING::from(format!(r"\StringFileInfo\{:04x}{:04x}\FileDescription", t[0], t[1]));
+        let key = HSTRING::from(format!(r"\StringFileInfo\{:04x}{:04x}\{field}", t[0], t[1]));
         if !VerQueryValueW(b.as_ptr() as _, &key, &mut q, &mut len).as_bool() || len < 2 {
             return None;
         }
         let s = text(std::slice::from_raw_parts(q as *const u16, len as usize));
         (!s.trim().is_empty()).then(|| s.trim().to_string())
-    };
-    read().unwrap_or_else(|| file_stem(exe))
+    }
 }
 
 #[cfg(test)]
