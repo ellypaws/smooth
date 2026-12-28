@@ -136,6 +136,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         Island::Ai => limits(ui, a),
         Island::Discord => discord(ui, a),
+        Island::Idle => super::idle::draw(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
@@ -631,6 +632,9 @@ pub fn body(ui: &mut Ui, w: &What) {
     }
     if *w == What::Widget(Island::Discord) {
         return discord_clients(ui, a);
+    }
+    if *w == What::Widget(Island::Idle) {
+        return super::idle::body(ui);
     }
     if *w != What::Widget(Island::Wallpaper) {
         return;

@@ -193,6 +193,7 @@ pub enum DiscordAct {
 pub enum Act {
     None,
     Discord(DiscordAct),
+    Idle(smooth_core::idle::Cmd),
     Open(What),
     Toggle(What),
     Close,
@@ -419,6 +420,8 @@ pub struct State {
     pub cfg: Config,
     /// What the Discord clients show. Empty while the island is off.
     pub discord: smooth_core::discord::View,
+    /// What Idle says. Offline while the island is off.
+    pub idle: smooth_core::idle::View,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -581,6 +584,7 @@ impl State {
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
             discord: Default::default(),
+            idle: Default::default(),
             cfg,
             look,
             accent,

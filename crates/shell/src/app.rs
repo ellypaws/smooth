@@ -23,6 +23,7 @@ use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
 use smooth_platform::discord::Discord;
+use smooth_platform::idle::Idle;
 use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -179,6 +180,8 @@ pub struct App {
     pub to: Services,
     /// Running while the island is on, with the application ID it was started with.
     pub discord: Option<(String, Discord)>,
+    /// The connection to Idle, and whether it was told that the panel shows.
+    pub idle: Option<(Idle, bool)>,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
     pub dirty: u32,
@@ -316,6 +319,7 @@ impl App {
             _shell_hook: shell_hook,
             to,
             discord: None,
+            idle: None,
             screens: vec![],
             shown: Shown::default(),
             dirty: topic::ALL,
@@ -570,6 +574,14 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
+        // Idle reads more, and asks the air conditioner more often, only while somebody looks.
+        if let Some((idle, told)) = &mut self.idle {
+            let look = widget == Some(Island::Idle);
+            if *told != look {
+                *told = look;
+                idle.open(look);
+            }
+        }
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && Island::ALL.iter().any(|i| measured(i) && self.st.has_island(*i));
         if stats && !self.waiting(Tick::Stats) {
@@ -1031,6 +1043,12 @@ impl App {
                     self.dirty |= topic::DISCORD;
                 }
             }
+            Msg::Idle(view) => {
+                if self.idle.is_some() {
+                    st.idle = view;
+                    self.dirty |= topic::IDLE;
+                }
+            }
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1385,6 +1403,7 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
         let _ = self.to.power.send(power::Pick::Refresh);
         self.discord_sync();
+        self.idle_sync();
         Ok(())
     }
     /// Connects only with an application ID and the island on a bar.
@@ -1400,6 +1419,19 @@ impl App {
             self.dirty |= topic::DISCORD;
         }
         self.discord = want.map(|id| (id.clone(), Discord::start(id, true, self.link.post(Msg::Discord))));
+    }
+    /// Connects only with the island on a bar.
+    fn idle_sync(&mut self) {
+        let want = !self.run.trial && self.st.has_island(Island::Idle);
+        if want == self.idle.is_some() {
+            return;
+        }
+        if let Some((old, _)) = self.idle.take() {
+            old.stop();
+            self.st.idle = Default::default();
+            self.dirty |= topic::IDLE;
+        }
+        self.idle = want.then(|| (Idle::start(self.link.post(Msg::Idle)), false));
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
@@ -2473,6 +2505,7 @@ impl App {
         }
         self.dirty = topic::ALL;
         self.discord_sync();
+        self.idle_sync();
     }
 
     pub fn save(&mut self) {
@@ -2510,6 +2543,9 @@ impl App {
         // The clients get their own modes back before anything else goes.
         if let Some((_, discord)) = self.discord.take() {
             discord.stop();
+        }
+        if let Some((idle, _)) = self.idle.take() {
+            idle.stop();
         }
         audio::stop_listening();
         keys::stop();

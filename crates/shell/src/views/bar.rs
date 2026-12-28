@@ -78,6 +78,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
+            Island::Idle => Some(s.detail.clone()),
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
             // Shown as a picture, once there is one.
             Island::ShowDesktop | Island::Wallpaper => Some(s.label.clone()),
@@ -104,6 +105,7 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Idle => super::idle::summary(&st.idle),
         _ => String::new(),
     }
 }
@@ -140,6 +142,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
+        Island::Idle => Some(("Idle".into(), Act::Toggle(What::Widget(i)))),
         Island::Wallpaper => match st.cfg.bar.wallpaper_click {
             WallpaperClick::Choose => w("Wallpaper"),
             WallpaperClick::Desktop => Some((tr("Show desktop").into(), Act::ShowDesktop)),
@@ -442,6 +445,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     }
     f.gap(10.0);
     match i {
+        Island::Idle => {
+            let v = &st.idle;
+            let (glyph, text) = if !v.online { (g::BOLT, "–".to_string()) } else { (if v.resting { g::MOON } else { g::BOLT }, super::idle::watts(super::idle::total(v))) };
+            f.icon(glyph, 15.0, if v.online { c.dim } else { c.faint });
+            f.gap(7.0);
+            // Room for thousands, so that the bar stands still while the numbers change.
+            f.sized(&text, "8888 W", 13.0, 600, if v.online { c.text } else { c.faint });
+        }
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };

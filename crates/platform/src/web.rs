@@ -1,8 +1,9 @@
 //! Fetching documents, and new versions of the program.
 use std::ffi::c_void;
-use std::net::SocketAddr;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::mpsc::channel;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::{ERROR_TIMEOUT, E_INVALIDARG};
 use windows::Win32::Networking::WinHttp::*;
@@ -124,6 +125,55 @@ fn ask(method: &HSTRING, to: SocketAddr, secure: bool, path: &HSTRING) -> Result
     }
 }
 
+/// One request to a program on this machine, on the caller's thread, with a JSON body if there is one. Returns the
+/// status and the text whatever the status is. It is over within `wait`, so nothing outlives the call. This is a socket
+/// of its own because WinHTTP takes about 4 s to give up, however short its limits are set.
+pub(crate) fn call(method: &str, to: SocketAddr, path: &str, body: Option<&str>, wait: Duration) -> io::Result<(u32, String)> {
+    if !to.ip().is_loopback() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let end = Instant::now() + wait;
+    let left = || end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or(io::Error::from(ErrorKind::TimedOut));
+    let mut s = TcpStream::connect_timeout(&to, wait.min(Duration::from_secs(1)))?;
+    s.set_write_timeout(Some(left()?))?;
+    // In HTTP/1.0 an answer is never split into chunks, and the connection closes after it.
+    let mut request = format!("{method} {path} HTTP/1.0\r\nHost: {to}\r\nUser-Agent: Smooth\r\n");
+    if let Some(body) = body {
+        request += &format!("Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    } else {
+        request += "Content-Length: 0\r\n\r\n";
+    }
+    s.write_all(request.as_bytes())?;
+    let mut out = vec![];
+    let mut b = [0u8; 16384];
+    loop {
+        s.set_read_timeout(Some(left()?))?;
+        match s.read(&mut b)? {
+            0 => break,
+            n => out.extend_from_slice(&b[..n]),
+        }
+        if out.len() > LIMIT {
+            return Err(ErrorKind::InvalidData.into());
+        }
+    }
+    reply(&out).ok_or_else(|| ErrorKind::UnexpectedEof.into())
+}
+
+/// The status and body of a whole HTTP answer. None if it is cut short.
+fn reply(all: &[u8]) -> Option<(u32, String)> {
+    let at = all.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&all[..at]).ok()?;
+    let body = &all[at + 4..];
+    let code = head.strip_prefix("HTTP/1.")?.split_whitespace().nth(1)?.parse().ok()?;
+    let length = head.lines().filter_map(|l| l.split_once(':')).find(|h| h.0.eq_ignore_ascii_case("Content-Length"));
+    if let Some((_, n)) = length {
+        if n.trim().parse::<usize>().ok()? > body.len() {
+            return None;
+        }
+    }
+    Some((code, String::from_utf8_lossy(body).into_owned()))
+}
+
 /// What follows the host in a URL, as the path of a request: `:port` is dropped, a missing path
 /// becomes `/` (also before a query), and the `#fragment` is never sent.
 fn request_path(rest: &[u16]) -> Vec<u16> {
@@ -157,6 +207,14 @@ mod tests {
     fn paths_stay_and_fragments_go() {
         assert_eq!(path("/a/b?x=1#frag"), "/a/b?x=1");
         assert_eq!(path(":443/cal.ics#top"), "/cal.ics");
+    }
+    #[test]
+    fn an_answer_is_whole_or_nothing() {
+        assert_eq!(reply(b"HTTP/1.0 204 No Content\r\n\r\n"), Some((204, String::new())));
+        assert_eq!(reply(b"HTTP/1.1 502 Bad\r\ncontent-length: 2\r\n\r\nno"), Some((502, "no".into())));
+        assert_eq!(reply(b"HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\nno"), None);
+        assert_eq!(reply(b"HTTP/1.0 200 OK\r\n"), None);
+        assert_eq!(reply(b""), None);
     }
     #[test]
     fn only_https_is_fetched() {

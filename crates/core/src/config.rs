@@ -118,6 +118,7 @@ pub enum Island {
     Tray,
     ShowDesktop,
     Discord,
+    Idle,
 }
 
 impl Island {
@@ -136,6 +137,7 @@ impl Island {
         Island::Tray,
         Island::ShowDesktop,
         Island::Discord,
+        Island::Idle,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -920,6 +922,22 @@ mod tests {
         c.repair();
         assert_eq!(c.bar.islands_on("tv", false).order, [Island::Status, Island::Apps], "apps are always kept");
         assert!(c.bar.islands_on("desk", true).order.contains(&Island::Github));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn the_idle_island_is_off_until_placed_and_can_be_hidden_again() {
+        let mut c = Config::default();
+        let shows = |c: &Config| [("desk", true), ("tv", false)].map(|(k, main)| c.bar.islands_on(k, main).order.contains(&Island::Idle));
+        assert_eq!(shows(&c), [false; 2]);
+        c.bar.place_island(Island::Idle, Some(Align::Right), &Scope::All, "desk");
+        assert_eq!(shows(&c), [true; 2]);
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(text.contains("\"idle\""));
+        assert_eq!(Config::parse(&text), c);
+        // What a right click on it offers.
+        c.bar.place_island(Island::Idle, None, &Scope::Screen("tv".into()), "desk");
+        assert_eq!(shows(&c), [true, false]);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 

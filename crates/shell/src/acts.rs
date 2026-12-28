@@ -422,6 +422,16 @@ impl App {
             }
             Act::Set(f) => self.set(|c| f(c)),
             Act::Discord(a) => self.discord_act(a),
+            Act::Idle(cmd) => {
+                // Idle's own window comes to the front, and the panel would be in its way.
+                if cmd == smooth_core::idle::Cmd::Show {
+                    self.expect();
+                    self.close(false);
+                }
+                if let Some((idle, _)) = &self.idle {
+                    idle.send(cmd);
+                }
+            }
             Act::Scope(scope) => {
                 self.st.scope = scope;
                 self.dirty |= topic::VIEW;
