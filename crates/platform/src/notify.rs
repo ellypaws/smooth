@@ -129,6 +129,11 @@ fn still_gone(gone: &mut HashSet<u32>, present: &[u32], cleared: bool) {
     gone.retain(|id| present.contains(id));
 }
 
+/// Those found written down that the list from Windows does not have yet.
+fn unlisted(last: &[Note], early: &HashSet<u32>, listed: &[u32], there: Option<&[u32]>) -> Vec<Note> {
+    last.iter().filter(|n| early.contains(&n.id) && !listed.contains(&n.id) && there.is_none_or(|t| t.contains(&n.id))).cloned().collect()
+}
+
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     crate::util::thread("notifications", move || {
@@ -144,7 +149,9 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
         let (mut there, mut checked, mut top) = (None, None, 0);
         // Those we found there that have not been in the list yet.
         let mut early: HashSet<u32> = HashSet::new();
-        // The list Windows is making.
+        // The list Windows is making. Never more than one: an abandoned one keeps running, and each holds a
+        // thread of the pool while Windows needs another to deliver its words. With the pool full of them they
+        // wait on each other for good, and so does painting, which uses the same pool.
         let mut listing = None;
         let mut seen: Option<HashSet<u32>> = None;
         // The ones the user removed or cleared, kept out until Windows stops listing them.
@@ -160,14 +167,12 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     let _ = l.RemoveNotification(id);
                     gone.insert(id);
                     forced = true;
-                    listing = None;
                     looks.again();
                 }
                 Ok(Cmd::Clear) => {
                     let _ = l.ClearNotifications();
                     gone.extend(last.iter().map(|n| n.id));
                     (cleared, forced) = (true, true);
-                    listing = None;
                     looks.again();
                 }
                 Ok(Cmd::Look) => {
@@ -205,8 +210,6 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     last.retain(|n| !gone.contains(&n.id));
                     last.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
                     post(Event::All(last.clone(), new));
-                    // A list from before that would not have them.
-                    listing = None;
                 }
             }
             let Some(l) = listing.take().or_else(|| l.GetNotificationsAsync(NotificationKinds::Toast).ok()) else {
@@ -223,7 +226,11 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 continue;
             };
             let ids: Vec<u32> = (&list).into_iter().filter_map(|n| n.Id().ok()).collect();
-            still_gone(&mut gone, &ids, cleared);
+            // A list that was asked for before some came would take them away again.
+            let ahead = unlisted(&last, &early, &ids, there.as_deref());
+            // What the user got rid of stays so, listed or not yet.
+            let present: Vec<u32> = ids.iter().copied().chain(early.iter().copied().filter(|i| gone.contains(i))).collect();
+            still_gone(&mut gone, &present, cleared);
             cleared = false;
             if !forced && early.is_empty() && seen.is_some() && ids.len() == looked.len() && ids.iter().all(|i| looked.contains(i)) {
                 continue;
@@ -247,6 +254,8 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             };
             forced = false;
             now.retain(|n| !n.title.is_empty() || !n.body.is_empty());
+            let listed: HashSet<u32> = now.iter().map(|n| n.id).collect();
+            now.extend(ahead);
             // Leave out the ones the user got rid of, so a closed panel stays cleared.
             now.retain(|n| !gone.contains(&n.id));
             now.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
@@ -254,7 +263,7 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
             // What was there before we started is not news.
             let new = seen.as_ref().map_or(vec![], |s| ids.difference(s).copied().collect());
             // One that is gone again before it was ever in the list has to go here too.
-            early.retain(|i| !ids.contains(i) && there.as_ref().is_none_or(|t| t.contains(i)));
+            early.retain(|i| !listed.contains(i) && there.as_ref().is_none_or(|t| t.contains(i)));
             seen = Some(&ids | &early);
             if now != last {
                 last = now.clone();
