@@ -361,6 +361,16 @@ impl App {
             self.st.tray_pointed = icon;
             self.dirty |= topic::VIEW;
         }
+        // Pointing at a person in a call puts their controls out.
+        let person = spot.as_ref().and_then(|s| match &s.act {
+            Act::Discord(DiscordAct::Person(id)) => Some(id.clone()),
+            Act::Discord(DiscordAct::Ask(_, smooth_core::discord::Ask::MutePerson(id, _))) | Act::Slide(Slide::Person(_, id)) => Some(id.clone()),
+            _ => None,
+        });
+        if self.st.discord_shown.pointed != person {
+            self.st.discord_shown.pointed = person;
+            self.dirty |= topic::VIEW;
+        }
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
         if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
@@ -703,6 +713,17 @@ impl App {
                     (t.position, t.at) = (t.duration * v as f64, Instant::now());
                     self.dirty |= topic::MEDIA;
                 }
+            }
+            Slide::Person(key, id) => {
+                let volume = (v * 200.0).round();
+                let calls = self.st.discord.clients.iter_mut().filter(|c| c.key == *key).filter_map(|c| c.channel.as_mut());
+                for p in calls.flat_map(|c| &mut c.people).filter(|p| p.user.id == *id) {
+                    p.volume = volume;
+                }
+                if let Some((_, discord)) = &self.discord {
+                    discord.ask(*key, smooth_core::discord::Ask::Volume(id.clone(), volume));
+                }
+                self.dirty |= topic::DISCORD;
             }
             Slide::Shadow => self.set(|c| c.look.shadow = (v * 20.0).round() / 20.0),
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),

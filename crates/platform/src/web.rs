@@ -41,6 +41,13 @@ fn status(code: u32) -> HRESULT {
 
 /// Not more than about `limit` bytes. `so_far` hears how many there are.
 pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    get_bytes(url, limit, so_far, true)
+}
+/// Like `fetch`, but only ever from the host in the address.
+pub fn fetch_direct(url: &str, limit: usize) -> Result<Vec<u8>> {
+    get_bytes(url, limit, |_| {}, false)
+}
+fn get_bytes(url: &str, limit: usize, so_far: impl FnMut(usize), follow: bool) -> Result<Vec<u8>> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         // A length of 0 tells WinHTTP to look for a terminating NUL, which wide does not have.
@@ -63,6 +70,9 @@ pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u
         // No compression: with it, reading fails on some machines, and the documents are small.
         let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
         let r = Handle::new(WinHttpOpenRequest(c.0, w!("GET"), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        if !follow {
+            WinHttpSetOption(Some(r.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()))?;
+        }
         answer(&r, limit, so_far)
     }
 }

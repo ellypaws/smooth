@@ -108,7 +108,7 @@ impl Link {
 }
 
 /// Loads pictures. Windows takes some 35 ms for one icon of a store app, hence several threads.
-pub struct Loader(Sender<(String, Option<isize>)>);
+pub struct Loader(Sender<(String, Option<isize>)>, Sender<String>);
 impl Loader {
     pub fn new(link: &Link) -> Loader {
         let (tx, rx) = channel::<(String, Option<isize>)>();
@@ -121,10 +121,25 @@ impl Loader {
                 link.send(Msg::Icon(key, p));
             });
         }
-        Loader(tx)
+        // Pictures from the web wait on the network, so they have a queue of their own.
+        let (web, urls) = channel::<String>();
+        let urls = Arc::new(Mutex::new(urls));
+        for _ in 0..2 {
+            let (urls, link) = (urls.clone(), link.clone());
+            thread("web pictures", move || loop {
+                let Ok(url) = urls.lock().unwrap().recv() else { return };
+                let p = crate::icons::download(&url);
+                link.send(Msg::Icon(url, p));
+            });
+        }
+        Loader(tx, web)
     }
     pub fn load(&self, key: String, window: Option<isize>) {
-        let _ = self.0.send((key, window));
+        if crate::icons::remote(&key) {
+            let _ = self.1.send(key);
+        } else {
+            let _ = self.0.send((key, window));
+        }
     }
 }
 

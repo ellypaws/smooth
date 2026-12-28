@@ -4,7 +4,6 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{Date, DAY};
-use smooth_core::discord::{Auth, Choice, ClientView, Mic};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
@@ -35,7 +34,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Tray => super::quick::tray_size(st, ctx),
-            Island::Discord => (340.0, (PAD * 2.0 + 30.0 + discord_note(st) + discord_height(st) + 44.0).min(max).min(640.0)),
+            Island::Discord => super::discord::size(st, ctx),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -135,7 +134,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
-        Island::Discord => discord(ui, a),
+        Island::Discord => super::discord::draw(ui),
         Island::Idle => super::idle::draw(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
@@ -164,101 +163,6 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         _ => {}
-    }
-}
-
-const CLIENT: f32 = 52.0;
-const PERSON: f32 = 27.0;
-
-fn discord_note(st: &State) -> f32 {
-    if st.discord.unsafe_ {
-        24.0
-    } else {
-        0.0
-    }
-}
-fn discord_height(st: &State) -> f32 {
-    let each = |c: &ClientView| CLIENT + 10.0 + c.channel.as_ref().map_or(0.0, |c| c.people.len() as f32 * PERSON + 4.0);
-    st.discord.clients.iter().map(each).sum::<f32>().max(CLIENT)
-}
-
-fn discord(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    title(ui, &mut a, "Discord", "");
-    if st.discord.unsafe_ {
-        ui.text(tr("Not every client could be set as asked"), a.cut_top(24.0), 12.5, 600, c.bad);
-    }
-    let foot = a.cut_bottom(34.0);
-    a.cut_bottom(10.0);
-    let silent = st.discord.choice == Choice::Silent;
-    ui.button(foot, None, tr("Nobody"), if silent { Kind::Primary } else { Kind::Normal }, Act::Discord(DiscordAct::Choose(Choice::Silent))).role = Role::Radio(silent);
-    ui.out.body = Some((a, discord_height(st)));
-}
-
-/// One section for each client: where it is, whether it hears you, and who is there.
-fn discord_clients(ui: &mut Ui, mut a: Rect) {
-    let (st, c) = (ui.st, ui.c);
-    if st.discord.clients.is_empty() {
-        ui.text(tr("No Discord client is running"), a.cut_top(CLIENT), 13.0, 400, c.dim);
-    }
-    for client in &st.discord.clients {
-        let head = a.cut_top(CLIENT);
-        ui.card(head);
-        if client.chosen {
-            ui.p.fill(head, 16.0, c.accent.alpha(0.18));
-        }
-        let place = match &client.channel {
-            Some(ch) if ch.server.is_empty() => channel_name(ch).to_string(),
-            Some(ch) => format!("{} · {}", ch.server, channel_name(ch)),
-            None => tr("Not in a voice channel").into(),
-        };
-        let status = match (client.auth, client.mic) {
-            (Auth::SignedOut, _) => tr("Not signed in"),
-            (Auth::SigningIn, _) => tr("Signing in…"),
-            (_, Mic::Failed) => tr("Could not confirm the mode"),
-            (_, Mic::Changing) => tr("Switching…"),
-            (_, Mic::Open) if client.muted || client.deafened => tr("Muted in Discord"),
-            (_, Mic::Open) => tr("Hears you"),
-            (_, Mic::Closed) => tr("Does not hear you"),
-            (_, Mic::Unknown) => "",
-        };
-        let name = account(client);
-        let sub = if status.is_empty() { name.to_string() } else { format!("{name} · {status}") };
-        let mut q = head.inset(12.0, 0.0);
-        match &client.user {
-            Some(_) if client.auth == Auth::SignedOut => {
-                let w = ui.p.measure(tr("Sign in"), 13.0, 600) + 28.0;
-                let b = q.cut_right(w);
-                ui.button(rect(b.x, b.cy() - 15.0, b.w, 30.0), None, tr("Sign in"), Kind::Primary, Act::Discord(DiscordAct::SignIn(client.key))).detail = name.into();
-            }
-            Some(u) if client.auth == Auth::SignedIn => {
-                let label = if client.chosen { "" } else { tr("Talk here") };
-                let w = ui.p.measure(label, 12.5, 600) + 4.0;
-                ui.right(label, q.cut_right(w), 12.5, 600, c.accent);
-                let s = ui.spot(head, &format!("{}: {place}", tr("Talk here")), 16.0, Act::Discord(DiscordAct::Choose(Choice::Live(u.id.clone()))));
-                s.role = Role::Radio(client.chosen);
-                s.detail = sub.clone();
-            }
-            _ => {}
-        }
-        ui.text(&place, rect(q.x, q.y + 7.0, q.w, 20.0), 13.5, 600, if client_failed(client) { c.bad } else { c.text });
-        ui.text(&sub, rect(q.x, q.y + 28.0, q.w, 18.0), 12.0, 400, c.dim);
-        if let Some(ch) = &client.channel {
-            a.cut_top(4.0);
-            for p in &ch.people {
-                let mut r = a.cut_top(PERSON).inset(12.0, 0.0);
-                let dot = r.cut_left(14.0);
-                ui.p.circle(dot.x + 4.0, dot.cy(), if p.speaking { 4.0 } else { 2.5 }, if p.speaking { c.good } else { c.track });
-                if p.deafened {
-                    ui.p.icon(g::HEADPHONES, r.cut_right(20.0), 13.0, c.bad);
-                }
-                if p.muted || p.deafened {
-                    ui.p.icon(g::MIC_OFF, r.cut_right(20.0), 13.0, c.bad);
-                }
-                ui.text(&p.name, r, 13.0, 400, if p.speaking { c.text } else { c.dim });
-            }
-        }
-        a.cut_top(10.0);
     }
 }
 
@@ -631,7 +535,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         return;
     }
     if *w == What::Widget(Island::Discord) {
-        return discord_clients(ui, a);
+        return super::discord::body(ui);
     }
     if *w == What::Widget(Island::Idle) {
         return super::idle::body(ui);

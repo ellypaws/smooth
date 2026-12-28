@@ -1,7 +1,7 @@
 //! The pipes of the running Discord clients, sign-in, and the files that outlive Smooth. One thread owns all of it.
 use crate::util::{data_dir, process_path, sha256, thread};
 use crate::Post;
-use smooth_core::discord::{base64url, is_discord, tokens, Choice, Effect, Journal, Key, State, View};
+use smooth_core::discord::{base64url, is_discord, tokens, Ask, Choice, Effect, Journal, Key, State, View};
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
@@ -21,6 +21,8 @@ const PIPES: u8 = 10;
 const LOOK: Duration = Duration::from_secs(5);
 /// Discord limits how often a client accepts connections.
 const BACK_OFF: Duration = Duration::from_secs(30);
+/// How long an access token is used for clients that start later. Discord keeps it valid for days.
+const FRESH: Duration = Duration::from_secs(3600);
 /// How long quitting waits for the clients to get their own modes back.
 const GOODBYE: Duration = Duration::from_secs(2);
 
@@ -28,6 +30,7 @@ enum Cmd {
     Choose(Choice),
     Next,
     SignIn(Key),
+    Ask(Key, Ask),
     SignOut,
     Token { key: Key, user: String, access: Option<String> },
     Stop(Sender<()>),
@@ -53,6 +56,9 @@ impl Discord {
     pub fn next(&self) {
         let _ = self.0.send(Cmd::Next);
     }
+    pub fn ask(&self, key: Key, ask: Ask) {
+        let _ = self.0.send(Cmd::Ask(key, ask));
+    }
     /// Opens the consent window in that client.
     pub fn sign_in(&self, key: Key) {
         let _ = self.0.send(Cmd::SignIn(key));
@@ -75,6 +81,10 @@ trait Pipe {
     fn receive(&mut self) -> io::Result<Vec<u8>>;
     fn send(&mut self, bytes: &[u8]) -> io::Result<()>;
     fn still_running(&self) -> bool;
+    /// Which Discord is at the other end, from the name of its program.
+    fn program(&self) -> String;
+    /// The full path of that program.
+    fn exe(&self) -> String;
 }
 
 struct Named {
@@ -113,6 +123,12 @@ impl Pipe for Named {
     fn still_running(&self) -> bool {
         process_path(self.server).is_some_and(|p| is_discord(&p))
     }
+    fn program(&self) -> String {
+        PathBuf::from(self.exe()).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default()
+    }
+    fn exe(&self) -> String {
+        process_path(self.server).unwrap_or_default()
+    }
 }
 
 /// The state and the pipes that feed it.
@@ -130,8 +146,9 @@ impl Hub {
     }
     fn add(&mut self, key: Key, pipe: Box<dyn Pipe>) {
         self.broken.remove(&key);
+        let (program, exe) = (pipe.program(), pipe.exe());
         self.pipes.insert(key, pipe);
-        self.state.connected(key);
+        self.state.connected(key, &program, &exe);
     }
     fn drop_pipe(&mut self, key: Key) {
         let Some(pipe) = self.pipes.remove(&key) else { return };
@@ -192,6 +209,9 @@ fn run(application: String, follow: bool, post: Post<View>, again: Sender<Cmd>, 
     let mut retry = [None::<Instant>; PIPES as usize];
     let mut looked: Option<Instant> = None;
     let mut verifiers: BTreeMap<Key, String> = BTreeMap::new();
+    // A stored token works once, so clients of the same account share what it was traded for.
+    let mut waiting: BTreeMap<String, Vec<Key>> = BTreeMap::new();
+    let mut fresh: BTreeMap<String, (String, Instant)> = BTreeMap::new();
     let mut shown = View::default();
     let mut goodbye: Option<(Instant, Sender<()>)> = None;
     // Signing out: how long the clients have to take their own modes back.
@@ -217,11 +237,21 @@ fn run(application: String, follow: bool, post: Post<View>, again: Sender<Cmd>, 
         for e in hub.turn(now) {
             match e {
                 Effect::Ready { key, user } => {
+                    if let Some((access, _)) = fresh.get(&user).filter(|f| now - f.1 < FRESH) {
+                        hub.state.authenticate(key, &user, access);
+                        continue;
+                    }
+                    if let Some(keys) = waiting.get_mut(&user) {
+                        keys.push(key);
+                        hub.state.signing_in(key);
+                        continue;
+                    }
                     let Some((path, refresh)) = hub.token_file(&user).and_then(|p| unprotect(&std::fs::read(&p).ok()?).map(|t| (p, t))) else {
                         hub.state.sign_in_failed(key);
                         continue;
                     };
                     hub.state.signing_in(key);
+                    waiting.insert(user.clone(), vec![key]);
                     let form = format!("grant_type=refresh_token&client_id={}&refresh_token={}", encoded(&application), encoded(&refresh));
                     exchange(form, path, key, user, again.clone());
                 }
@@ -230,7 +260,10 @@ fn run(application: String, follow: bool, post: Post<View>, again: Sender<Cmd>, 
                     let form = format!("grant_type=authorization_code&client_id={}&code={}&code_verifier={verifier}", encoded(&application), encoded(&code));
                     exchange(form, path, key, user, again.clone());
                 }
-                Effect::Refused { key, .. } => drop(verifiers.remove(&key)),
+                Effect::Refused { key, user } => {
+                    verifiers.remove(&key);
+                    fresh.remove(&user);
+                }
                 Effect::Send(..) | Effect::Close(_) | Effect::Save(_) => {}
             }
         }
@@ -254,6 +287,7 @@ fn run(application: String, follow: bool, post: Post<View>, again: Sender<Cmd>, 
         match rx.recv_timeout(wait) {
             Ok(Cmd::Choose(c)) if goodbye.is_none() && leaving.is_none() => hub.state.choose(c),
             Ok(Cmd::Next) if goodbye.is_none() && leaving.is_none() => hub.state.next(),
+            Ok(Cmd::Ask(key, ask)) if goodbye.is_none() && leaving.is_none() => hub.state.ask(key, ask),
             Ok(Cmd::SignIn(key)) => {
                 if let Some((verifier, challenge)) = pkce() {
                     verifiers.insert(key, verifier);
@@ -263,12 +297,26 @@ fn run(application: String, follow: bool, post: Post<View>, again: Sender<Cmd>, 
             Ok(Cmd::SignOut) => {
                 hub.state.choose(Choice::Off);
                 leaving = Some(Instant::now() + GOODBYE);
+                fresh.clear();
                 sign_out(&hub.dir, &application);
             }
-            Ok(Cmd::Token { key, user, access }) => match access {
-                Some(access) => hub.state.authenticate(key, &user, &access),
-                None => hub.state.sign_in_failed(key),
-            },
+            Ok(Cmd::Token { key, user, access }) => {
+                let mut keys = waiting.remove(&user).unwrap_or_default();
+                keys.push(key);
+                if let Some(access) = access.filter(|_| leaving.is_none()) {
+                    keys.extend(hub.state.signed_out(&user));
+                    keys.sort();
+                    keys.dedup();
+                    for key in keys {
+                        hub.state.authenticate(key, &user, &access);
+                    }
+                    fresh.insert(user, (access, Instant::now()));
+                } else {
+                    for key in keys {
+                        hub.state.sign_in_failed(key);
+                    }
+                }
+            }
             Ok(Cmd::Stop(done)) => {
                 hub.state.choose(Choice::Off);
                 goodbye = Some((Instant::now() + GOODBYE, done));
@@ -431,6 +479,12 @@ mod tests {
         fn still_running(&self) -> bool {
             false
         }
+        fn program(&self) -> String {
+            "discord".into()
+        }
+        fn exe(&self) -> String {
+            r"C:\made-up\Discord.exe".into()
+        }
     }
 
     #[test]
@@ -443,7 +497,7 @@ mod tests {
         assert_eq!(wire.lock().unwrap().sent, [(HANDSHAKE, json!({"v": 1, "client_id": "42"}))]);
         wire.lock().unwrap().arrived = encode(FRAME, &json!({"cmd": "DISPATCH", "evt": "READY", "data": {"user": {"id": "7"}}}));
         assert!(matches!(hub.turn(Instant::now())[..], [Effect::Ready { key: 0, .. }]));
-        assert_eq!(hub.state.view().clients.len(), 1);
+        assert_eq!(hub.state.view().clients[0].exe, r"C:\made-up\Discord.exe");
         wire.lock().unwrap().broken = true;
         hub.turn(Instant::now());
         assert!(hub.state.view().clients.is_empty() && hub.pipes.is_empty());

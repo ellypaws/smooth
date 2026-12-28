@@ -98,6 +98,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Settings(Page::Screens)
         }
         "bar" => return Some(vec![]),
+        "bar-discord" | "bar-discord-three" => {
+            discord(st, name.strip_prefix("bar-").unwrap_or_default());
+            st.cfg.bar.order = vec![Island::Discord, Island::Status, Island::Pill];
+            return Some(vec![]);
+        }
+        "discord" | "discord-three" | "discord-servers" | "discord-rooms" | "discord-out" => {
+            discord(st, name);
+            What::Widget(Island::Discord)
+        }
         "home" => {
             st.apps.iter_mut().find(|a| a.id == "MSEdge").unwrap().target = r"C:\Apps\msedge.exe".into();
             st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true, channel: Some(Channel::Media) });
@@ -509,6 +518,63 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         }
     })?;
     Ok((pw, ph, px))
+}
+
+/// Made-up clients of Discord: in a call, several of them, out of a call, or not signed in.
+fn discord(st: &mut State, what: &str) {
+    use smooth_core::discord::{Auth, Channel, ClientView, Mic, Person, Room, Server, User};
+    let person = |id: u64, name: &str, speaking, muted, deafened| Person {
+        user: User { id: (id << 22).to_string(), ..Default::default() },
+        name: name.into(),
+        muted,
+        deafened,
+        volume: 100.0,
+        speaking,
+        ..Default::default()
+    };
+    let people = vec![
+        person(1, "Ada", false, true, false),
+        person(2, "Olek", true, false, false),
+        person(3, "Marta of the very long harbour name", false, false, false),
+        person(4, "Jun", false, true, true),
+        person(5, "Priya", false, false, false),
+    ];
+    let channel = Channel { id: "9".into(), guild_id: Some("8".into()), name: "Evening lounge".into(), server: "Harbour Club".into(), server_icon: None, people };
+    let server = |id: &str, name: &str| Server { id: id.into(), name: name.into(), icon: None };
+    let client = |key, program: &str, path: &str| ClientView {
+        key,
+        name: program.into(),
+        program: program.into(),
+        exe: path.into(),
+        user: Some(User { id: (1u64 << 22).to_string(), ..Default::default() }),
+        auth: Auth::SignedIn,
+        mic: Mic::Unknown,
+        chosen: false,
+        muted: false,
+        deafened: false,
+        channel: None,
+        ping: None,
+        servers: vec![server("8", "Harbour Club"), server("7", "Tide Table"), server("6", "Lighthouse Keepers")],
+        rooms: None,
+    };
+    let mut one = client(1, "discord", r"C:\Apps\Discord\Discord.exe");
+    if matches!(what, "discord" | "discord-three") {
+        (one.channel, one.ping, one.muted) = (Some(channel), Some(38), true);
+    }
+    if what == "discord-out" {
+        one.auth = Auth::SignedOut;
+    }
+    if what == "discord-rooms" {
+        one.rooms = Some(("8".into(), [("21", "Lobby"), ("22", "Evening lounge"), ("23", "Workshop")].map(|(id, name)| Room { id: id.into(), name: name.into() }).into()));
+        st.discord_shown.server = Some("8".into());
+    }
+    st.discord.clients = vec![one];
+    if what == "discord-three" {
+        st.discord.clients.push(client(2, "discordcanary", r"C:\Apps\DiscordCanary\app-1.0\DiscordCanary.exe"));
+        st.discord.clients.push(client(3, "discordcanary", r"C:\Apps\DiscordCanary\phoenix-2.0.1\DiscordCanary.exe"));
+        st.discord.clients[0].chosen = true;
+        st.discord.choice = smooth_core::discord::Choice::Live("discord".into());
+    }
 }
 
 /// A made-up day, so that every view has something to show.

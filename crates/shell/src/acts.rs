@@ -421,6 +421,17 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::Discord(DiscordAct::Show(key)) => {
+                let w = What::Widget(smooth_core::config::Island::Discord);
+                let other = crate::views::discord::selected(&self.st).map(|c| c.key) != Some(key);
+                self.st.discord_shown = crate::views::discord::Shown { client: Some(key), ..Default::default() };
+                // Another chip moves the open panel to its client; the same one closes it.
+                if other && self.is_open(&w, at.monitor) && !self.soft {
+                    self.dirty |= topic::VIEW;
+                } else {
+                    self.act(Act::Toggle(w), at);
+                }
+            }
             Act::Discord(a) => self.discord_act(a),
             Act::Idle(cmd) => {
                 // Idle's own window comes to the front, and the panel would be in its way.
@@ -742,6 +753,29 @@ impl App {
         match (a, &self.discord) {
             (DiscordAct::Choose(choice), Some((_, d))) => d.choose(choice),
             (DiscordAct::SignIn(key), Some((_, d))) => d.sign_in(key),
+            (DiscordAct::Ask(key, ask), Some((_, d))) => {
+                let left = ask == smooth_core::discord::Ask::Leave;
+                d.ask(key, ask);
+                if left {
+                    d.ask(key, smooth_core::discord::Ask::Browse(None));
+                }
+            }
+            (DiscordAct::Tab(key), _) => {
+                self.st.discord_shown = crate::views::discord::Shown { client: Some(key), ..Default::default() };
+                self.dirty |= topic::VIEW;
+            }
+            (DiscordAct::Server(key, server), running) => {
+                if let (Some(id), Some((_, d))) = (&server, running) {
+                    d.ask(key, smooth_core::discord::Ask::Browse(Some(id.clone())));
+                }
+                self.st.discord_shown.server = server;
+                self.dirty |= topic::VIEW;
+            }
+            (DiscordAct::Person(id), _) => {
+                let shown = &mut self.st.discord_shown;
+                shown.person = (shown.person.as_ref() != Some(&id)).then_some(id);
+                self.dirty |= topic::VIEW;
+            }
             (DiscordAct::SignOut, running) => {
                 match running {
                     Some((_, d)) => d.sign_out(),

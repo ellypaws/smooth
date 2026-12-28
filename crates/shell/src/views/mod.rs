@@ -1,6 +1,7 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
 pub mod clips;
+pub mod discord;
 pub mod home;
 pub mod idle;
 pub mod menu;
@@ -164,6 +165,8 @@ pub fn key(st: &State, w: &What) -> Key {
         What::StartCategory(c) => (format!("category:{c:?}"), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        // Another client or server is another list.
+        w @ What::Widget(I::Discord) => (format!("{w:?}"), format!("{:?}{:?}", discord::selected(st).map(|c| c.key), st.discord_shown.server)),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }

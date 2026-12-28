@@ -7,7 +7,7 @@ use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Edge, Island, TrayDrop, WallpaperClick};
 use smooth_core::date::{countdown, minutes, Date};
-use smooth_core::discord::{Auth, Channel, Choice, ClientView, Mic};
+use smooth_core::discord::{Auth, Channel, Choice, Person};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
@@ -312,20 +312,12 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     f.gap(5.0);
 }
 
-/// The name a client is signed in with.
-pub fn account(c: &ClientView) -> &str {
-    c.user.as_ref().map_or("Discord", |u| u.global_name.as_deref().unwrap_or(&u.username))
-}
 pub fn channel_name(c: &Channel) -> &str {
     if c.name.is_empty() {
         tr("Direct call")
     } else {
         &c.name
     }
-}
-/// Cannot be silenced or heard as asked.
-pub fn client_failed(c: &ClientView) -> bool {
-    c.mic == Mic::Failed || c.auth == Auth::SignedOut && c.user.is_some()
 }
 fn short(s: &str, most: usize) -> String {
     match s.char_indices().nth(most) {
@@ -334,7 +326,25 @@ fn short(s: &str, most: usize) -> String {
     }
 }
 
-/// A chip for each Discord client, the one that hears you filled. Nothing at all without a client.
+const FACE: f32 = 18.0;
+/// How far the next picture of a person is from the one before.
+const STEP: f32 = 14.0;
+
+/// Up to three of the call, the others before yourself. Someone who speaks further down the list takes the last place.
+fn faces<'a>(channel: &'a Channel, own: &str) -> Vec<&'a Person> {
+    let mut all: Vec<&Person> = channel.people.iter().collect();
+    all.sort_by_key(|p| p.user.id == own);
+    let mut shown: Vec<&Person> = all.iter().copied().take(3).collect();
+    if !shown.iter().any(|p| p.speaking) {
+        if let (Some(last), Some(p)) = (shown.last_mut(), all.iter().find(|p| p.speaking)) {
+            *last = p;
+        }
+    }
+    shown
+}
+
+/// A chip for each Discord client with the icon of its program; the one in a call says where and with whom.
+/// Nothing at all without a client.
 fn discord(f: &mut Flow, st: &State) {
     let view = &st.discord;
     if view.clients.is_empty() {
@@ -345,32 +355,76 @@ fn discord(f: &mut Flow, st: &State) {
     for (n, client) in view.clients.iter().enumerate() {
         f.gap(if n > 0 { 4.0 } else { 0.0 });
         let live = client.chosen;
-        let failed = client_failed(client);
-        let speaking = client.channel.iter().flat_map(|c| &c.people).any(|p| p.speaking);
-        let label = if live { short(client.channel.as_ref().map_or(tr("No channel"), channel_name), 18) } else { short(account(client), 10) };
-        let w = f.sh.measure(&label, 12.5, 600, None).0.ceil() + 1.0;
-        f.add(w + 28.0, |ui, r| {
+        let failed = super::discord::failed(client);
+        let label = client.channel.as_ref().map(|ch| short(channel_name(ch), 14));
+        let people = client.channel.as_ref().map_or_else(Vec::new, |ch| faces(ch, client.user.as_ref().map_or("", |u| &u.id)));
+        let text_w = label.as_ref().map_or(0.0, |l| f.sh.measure(l, 12.5, 600, None).0.ceil() + 1.0);
+        let faces_w = if people.is_empty() { 0.0 } else { FACE + (people.len() - 1) as f32 * STEP + 8.0 };
+        let sign = client.channel.is_some() && (client.muted || client.deafened);
+        // The microphone says which client you talk to, and moves you there.
+        let mic = client.auth == Auth::SignedIn && super::discord::switching(st);
+        let w = 8.0 + FACE + if mic { 22.0 } else { 0.0 } + if label.is_some() { 6.0 + text_w } else { 0.0 } + faces_w + if sign { 20.0 } else { 0.0 } + 8.0;
+        f.add(w, |ui, r| {
             let q = rect(r.x, r.y + 7.0, r.w, r.h - 14.0);
-            let (back, text) = match (failed, live) {
+            let (back, ink) = match (failed, live) {
                 (true, _) => (c.bad.alpha(if live { 0.9 } else { 0.35 }), if live { c.on_accent } else { c.text }),
                 (false, true) => (c.accent, c.on_accent),
-                (false, false) => (c.track, c.dim),
+                (false, false) => (c.track, c.text),
             };
             ui.p.fill(q, q.h / 2.0, back);
-            if speaking {
-                ui.p.circle(q.x + 8.0, q.cy(), 3.0, c.good);
+            let mut a = q.inset(8.0, 0.0);
+            super::discord::mark(ui, client, a.cut_left(FACE).center(FACE, FACE));
+            let talk = mic.then(|| a.cut_left(22.0));
+            if let Some(r) = talk {
+                ui.p.icon(g::MIC, rect(r.x + 4.0, r.y, 18.0, r.h), 13.0, if live { ink } else { c.faint });
             }
-            ui.center(&label, q, 12.5, 600, text);
-            // A click talks there. The chip that is live already, or cannot be, opens the panel.
-            let panel = What::Widget(Island::Discord);
-            let act = match &client.user {
-                Some(u) if !live && client.auth == Auth::SignedIn => Act::Discord(DiscordAct::Choose(Choice::Live(u.id.clone()))),
-                _ => Act::Toggle(panel.clone()),
+            if let Some(label) = &label {
+                a.cut_left(6.0);
+                ui.text(label, a.cut_left(text_w), 12.5, 600, ink);
+            }
+            if !people.is_empty() {
+                a.cut_left(8.0);
+                let mut x = a.x;
+                for p in &people {
+                    let face = rect(x, q.cy() - FACE / 2.0, FACE, FACE);
+                    ui.p.fill(face.inset(-1.5, -1.5), 11.0, c.tint.0);
+                    super::discord::picture(ui, Some(&p.user.picture()), &p.name, face, FACE / 2.0);
+                    if p.speaking {
+                        ui.p.stroke(face.inset(-2.0, -2.0), 11.0, 2.0, c.good);
+                    }
+                    x += STEP;
+                }
+                a.cut_left(FACE + (people.len() - 1) as f32 * STEP);
+            }
+            if sign {
+                a.cut_left(4.0);
+                let s = a.cut_left(16.0);
+                // Red on the fill of the one that is talked to could not be seen.
+                let red = if live { c.on_accent } else { c.bad };
+                if client.deafened {
+                    super::discord::deafened(ui.p, &c, s, 13.0, red);
+                } else {
+                    ui.p.icon(g::MIC_OFF, s, 13.0, red);
+                }
+            }
+            let name = super::discord::program(st, client);
+            let hint = match &client.channel {
+                Some(ch) => format!("{name} · {}", channel_name(ch)),
+                None if client.auth == Auth::SignedOut && client.user.is_some() => format!("{name} · {}", tr("Not signed in")),
+                None => name.to_string(),
             };
-            let hint = if matches!(act, Act::Discord(_)) { format!("{}: {}", tr("Talk here"), account(client)) } else { account(client).to_string() };
-            let s = ui.spot(q, &hint, q.h / 2.0, act);
-            s.alt = Act::Toggle(panel);
+            let s = ui.spot(q, &hint, q.h / 2.0, Act::Discord(DiscordAct::Show(client.key)));
+            s.alt = Act::Open(What::Menu(Menu::Bar));
             s.tip = Some(hint);
+            if let Some(r) = talk {
+                // Pressed again, nobody hears you.
+                let to = if live { Choice::Silent } else { Choice::Live(client.name.clone()) };
+                let label = format!("{}: {name}", tr("Talk here"));
+                let s = ui.spot(r, &label, 9.0, Act::Discord(DiscordAct::Choose(to)));
+                s.role = Role::Radio(live);
+                s.alt = Act::Open(What::Menu(Menu::Bar));
+                s.tip = Some(label);
+            }
         });
     }
     f.gap(5.0);

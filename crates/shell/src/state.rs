@@ -152,6 +152,8 @@ pub enum Slide {
     /// The monitoring volume of a Sonar channel.
     Channel(smooth_core::sonar::Channel),
     Seek,
+    /// The volume of another person in a call, for one client only, by user id.
+    Person(smooth_core::discord::Key, String),
     Tint,
     Shadow,
     IconSize,
@@ -185,7 +187,15 @@ pub enum Claude {
 pub enum DiscordAct {
     Choose(smooth_core::discord::Choice),
     SignIn(smooth_core::discord::Key),
+    Ask(smooth_core::discord::Key, smooth_core::discord::Ask),
     SignOut,
+    /// A chip on the bar: the panel, at this client.
+    Show(smooth_core::discord::Key),
+    Tab(smooth_core::discord::Key),
+    /// The voice channels of a server, or back to the servers.
+    Server(smooth_core::discord::Key, Option<String>),
+    /// Puts the controls of another person out, or away.
+    Person(String),
 }
 
 /// What happens when something is clicked.
@@ -420,6 +430,7 @@ pub struct State {
     pub cfg: Config,
     /// What the Discord clients show. Empty while the island is off.
     pub discord: smooth_core::discord::View,
+    pub discord_shown: crate::views::discord::Shown,
     /// What Idle says. Offline while the island is off.
     pub idle: smooth_core::idle::View,
     pub look: os::util::SystemLook,
@@ -584,6 +595,7 @@ impl State {
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
             discord: Default::default(),
+            discord_shown: Default::default(),
             idle: Default::default(),
             cfg,
             look,

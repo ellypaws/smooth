@@ -1042,6 +1042,7 @@ impl App {
             Msg::Discord(view) => {
                 if self.discord.is_some() {
                     st.discord = view;
+                    st.icons.borrow_mut().retain(|k, v| v.is_some() || !crate::icons::retry(k));
                     self.dirty |= topic::DISCORD;
                 }
             }
@@ -2009,6 +2010,16 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::Discord) => {
+                let shown = &mut self.st.discord_shown;
+                (shown.server, shown.person, shown.pointed) = (None, None, None);
+                // The list of servers to join from, for whoever is not in a call.
+                if let Some((_, d)) = &self.discord {
+                    for c in self.st.discord.clients.iter().filter(|c| c.auth == smooth_core::discord::Auth::SignedIn && c.channel.is_none()) {
+                        d.ask(c.key, smooth_core::discord::Ask::Browse(None));
+                    }
+                }
+            }
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
