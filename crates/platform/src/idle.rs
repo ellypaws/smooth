@@ -418,7 +418,8 @@ mod tests {
                         s.overlaps.fetch_add(1, Ordering::SeqCst);
                     }
                 }
-                let Some(request) = read_request(&mut stream, &s) else { continue };
+                // Other programs look at whatever listens on this PC.
+                let Some(request) = read_request(&mut stream, &s).filter(|r| r.contains(" /api/")) else { continue };
                 s.requests.lock().unwrap().push(request.clone());
                 let answer = |stream: &mut TcpStream, code: u32, body: &str| {
                     let _ = write!(stream, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
