@@ -423,7 +423,7 @@ impl App {
             Act::Set(f) => self.set(|c| f(c)),
             Act::Discord(DiscordAct::Show(key)) => {
                 let w = What::Widget(smooth_core::config::Island::Discord);
-                let other = crate::views::discord::selected(&self.st).map(|c| c.key) != Some(key);
+                let other = !crate::views::discord::showing(&self.st, key);
                 self.st.discord_shown = crate::views::discord::Shown { client: Some(key), ..Default::default() };
                 // Another chip moves the open panel to its client; the same one closes it.
                 if other && self.is_open(&w, at.monitor) && !self.soft {
@@ -761,19 +761,21 @@ impl App {
                 }
             }
             (DiscordAct::Tab(key), _) => {
-                self.st.discord_shown = crate::views::discord::Shown { client: Some(key), ..Default::default() };
+                let shown = &mut self.st.discord_shown;
+                let client = (shown.client != Some(key)).then_some(key);
+                *shown = crate::views::discord::Shown { client, ..Default::default() };
                 self.dirty |= topic::VIEW;
             }
             (DiscordAct::Server(key, server), running) => {
                 if let (Some(id), Some((_, d))) = (&server, running) {
                     d.ask(key, smooth_core::discord::Ask::Browse(Some(id.clone())));
                 }
-                self.st.discord_shown.server = server;
+                (self.st.discord_shown.client, self.st.discord_shown.server) = (Some(key), server);
                 self.dirty |= topic::VIEW;
             }
-            (DiscordAct::Person(id), _) => {
-                let shown = &mut self.st.discord_shown;
-                shown.person = (shown.person.as_ref() != Some(&id)).then_some(id);
+            (DiscordAct::Person(key, id), _) => {
+                let (shown, who) = (&mut self.st.discord_shown, (key, id));
+                shown.person = (shown.person.as_ref() != Some(&who)).then_some(who);
                 self.dirty |= topic::VIEW;
             }
             (DiscordAct::SignOut, running) => {

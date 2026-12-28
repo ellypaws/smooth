@@ -363,8 +363,8 @@ impl App {
         }
         // Pointing at a person in a call puts their controls out.
         let person = spot.as_ref().and_then(|s| match &s.act {
-            Act::Discord(DiscordAct::Person(id)) => Some(id.clone()),
-            Act::Discord(DiscordAct::Ask(_, smooth_core::discord::Ask::MutePerson(id, _))) | Act::Slide(Slide::Person(_, id)) => Some(id.clone()),
+            Act::Discord(DiscordAct::Person(key, id)) => Some((*key, id.clone())),
+            Act::Discord(DiscordAct::Ask(key, smooth_core::discord::Ask::MutePerson(id, _))) | Act::Slide(Slide::Person(key, id)) => Some((*key, id.clone())),
             _ => None,
         });
         if self.st.discord_shown.pointed != person {

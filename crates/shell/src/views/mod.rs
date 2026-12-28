@@ -165,7 +165,8 @@ pub fn key(st: &State, w: &What) -> Key {
         What::StartCategory(c) => (format!("category:{c:?}"), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
-        // Another client or server is another list.
+        // Several clients share one list. Another client or server is another one.
+        w @ What::Widget(I::Discord) if discord::several(st) => (format!("{w:?}"), format!("all{}", st.cfg.discord.side_by_side)),
         w @ What::Widget(I::Discord) => (format!("{w:?}"), format!("{:?}{:?}", discord::selected(st).map(|c| c.key), st.discord_shown.server)),
         w => (format!("{w:?}"), String::new()),
     };
@@ -277,6 +278,21 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn calls_side_by_side_are_wider_and_lower_than_stacked() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let ctx = Ctx { apps: 0, monitor: 0, edge: smooth_core::config::Edge::Top, w: 1920.0, h: 1080.0 };
+        crate::render::discord(&mut st, "discord-three");
+        let stacked = discord::size(&st, ctx);
+        st.cfg.discord.side_by_side = true;
+        let side = discord::size(&st, ctx);
+        assert_eq!(stacked.0, discord::WIDTH);
+        assert!(side.0 > stacked.0 && side.1 < stacked.1);
+        // A narrow screen has room for one column only.
+        assert_eq!(discord::size(&st, Ctx { w: 600.0, ..ctx }).0, discord::WIDTH);
+    }
+
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };

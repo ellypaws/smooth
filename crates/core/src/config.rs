@@ -166,6 +166,8 @@ pub struct Config {
 pub struct DiscordCfg {
     /// The user's own application in the developer portal. Public, not a secret.
     pub application_id: String,
+    /// The calls of several clients next to each other instead of stacked.
+    pub side_by_side: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

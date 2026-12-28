@@ -1,4 +1,4 @@
-//! The panel of the Discord island: one client at a time, its call or the way into one.
+//! The panel of the Discord island: the calls of all clients, or the way into one.
 use super::bar::channel_name;
 use crate::state::*;
 use crate::ui::*;
@@ -7,12 +7,19 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::discord::{Ask, Auth, Choice, ClientView, Key, Mic, Person};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
+use std::rc::Rc;
 
 pub const WIDTH: f32 = 380.0;
 const PAD: f32 = 16.0;
-const TABS: f32 = 36.0;
-/// More on a row would cut their names.
-const ACROSS: usize = 4;
+/// One of several clients next to each other.
+const COLUMN: f32 = 320.0;
+/// The space around what a card holds, and its first line.
+const RIM: f32 = 10.0;
+const TOP: f32 = 34.0;
+/// Under the cards of several clients.
+const FOOT: f32 = 36.0;
+/// The button of a card that is signed out.
+const SIGN_IN: f32 = 34.0;
 const GAP: f32 = 10.0;
 const WARNING: f32 = 24.0;
 const HEAD: f32 = 48.0;
@@ -32,8 +39,8 @@ pub struct Shown {
     /// The server whose voice channels are listed.
     pub server: Option<String>,
     /// Another person with their controls out, by a press or by pointing.
-    pub person: Option<String>,
-    pub pointed: Option<String>,
+    pub person: Option<(Key, String)>,
+    pub pointed: Option<(Key, String)>,
 }
 
 /// The program, as its users call it. All of them may be signed in to one account, so this is what tells them apart.
@@ -56,7 +63,27 @@ pub fn failed(c: &ClientView) -> bool {
     c.mic == Mic::Failed || c.auth == Auth::SignedOut && c.user.is_some()
 }
 
-/// The client the panel is about: the chosen one, or else one in a call.
+/// Then each has a card of its own.
+pub fn several(st: &State) -> bool {
+    st.discord.clients.len() > 1
+}
+/// Whether the card of a client holds more than its name.
+fn open(st: &State, c: &ClientView) -> bool {
+    c.channel.is_some() || st.discord_shown.client == Some(c.key)
+}
+/// Whether the open panel already shows this client.
+pub fn showing(st: &State, key: Key) -> bool {
+    if several(st) {
+        return st.discord.clients.iter().any(|c| c.key == key && open(st, c));
+    }
+    selected(st).is_some_and(|c| c.key == key)
+}
+/// The server whose voice channels this client lists.
+fn server<'a>(st: &'a State, c: &ClientView) -> Option<&'a String> {
+    st.discord_shown.server.as_ref().filter(|_| !several(st) || st.discord_shown.client == Some(c.key))
+}
+
+/// The client the panel is about when there is one: the chosen one, or else one in a call.
 pub fn selected(st: &State) -> Option<&ClientView> {
     let all = &st.discord.clients;
     st.discord_shown.client.and_then(|k| all.iter().find(|c| c.key == k)).or_else(|| all.iter().find(|c| c.channel.is_some())).or_else(|| all.first())
@@ -111,7 +138,7 @@ fn list(st: &State, c: &ClientView) -> Option<f32> {
     if c.mic == Mic::Failed {
         return None;
     }
-    Some(match (&st.discord_shown.server, &c.rooms) {
+    Some(match (server(st, c), &c.rooms) {
         (Some(server), Some((of, rooms))) if server == of => rooms.len().max(1) as f32 * ROOM,
         (Some(_), _) => ROOM,
         _ => c.servers.len().max(1) as f32 * SERVER,
@@ -123,20 +150,8 @@ pub fn switching(st: &State) -> bool {
     st.discord.clients.iter().filter(|c| c.auth == Auth::SignedIn).count() > 1 || st.discord.choice != Choice::Off
 }
 
-/// Nothing for one client.
-fn tab_rows(st: &State) -> usize {
-    let n = st.discord.clients.len();
-    if n > 1 {
-        n.div_ceil(ACROSS)
-    } else {
-        0
-    }
-}
-
 /// Everything but the list.
 fn frame(st: &State) -> f32 {
-    let rows = tab_rows(st) as f32;
-    let tabs = if rows > 0.0 { rows * (TABS + 4.0) - 4.0 + GAP } else { 0.0 };
     let warning = if st.discord.unsafe_ { WARNING } else { 0.0 };
     let body = match selected(st) {
         None => LINE,
@@ -146,10 +161,55 @@ fn frame(st: &State) -> f32 {
         Some(_) => TITLE,
     };
     let foot = if switching(st) { GAP + SWITCHING } else { 0.0 };
-    PAD * 2.0 + tabs + warning + body + foot
+    PAD * 2.0 + warning + body + foot
+}
+
+/// The height of what the card of an open client holds under its first line.
+/// Nothing where the first line already says all there is.
+fn inside(st: &State, c: &ClientView) -> f32 {
+    if c.auth == Auth::SignedOut && c.user.is_some() {
+        return SIGN_IN;
+    }
+    match list(st, c) {
+        None => 0.0,
+        Some(h) if c.channel.is_some() => HEAD + 6.0 + h + 6.0 + CONTROLS,
+        Some(h) if server(st, c).is_some() => TITLE + h,
+        Some(h) => h,
+    }
+}
+/// Where the cards go in this width, and how tall all of them are.
+fn cards(st: &State, w: f32) -> (Vec<Rect>, f32) {
+    let n = if st.cfg.discord.side_by_side { (((w + GAP) / (COLUMN + GAP)) as usize).max(1) } else { 1 };
+    let (mut out, mut y) = (vec![], 0.0);
+    for row in st.discord.clients.chunks(n) {
+        let cells = rect(0.0, y, w, 0.0).columns(n, GAP);
+        let mut tall = 0.0f32;
+        for (c, cell) in row.iter().zip(cells) {
+            let more = if open(st, c) { inside(st, c) } else { 0.0 };
+            let h = RIM * 2.0 + TOP + if more > 0.0 { 6.0 + more } else { 0.0 };
+            out.push(rect(cell.x, y, cell.w, h));
+            tall = tall.max(h);
+        }
+        y += tall + GAP;
+    }
+    (out, (y - GAP).max(0.0))
+}
+/// As many columns as the screen has room for.
+fn width(st: &State, ctx: Ctx) -> f32 {
+    let room = ((ctx.w - 40.0 - PAD * 2.0 + GAP) / (COLUMN + GAP)) as usize;
+    match st.discord.clients.len().min(room) {
+        n if n > 1 && st.cfg.discord.side_by_side => n as f32 * (COLUMN + GAP) - GAP + PAD * 2.0,
+        _ => WIDTH,
+    }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    if several(st) {
+        let w = width(st, ctx);
+        let warning = if st.discord.unsafe_ { WARNING } else { 0.0 };
+        let h = PAD * 2.0 + warning + cards(st, w - PAD * 2.0).1 + GAP + FOOT;
+        return (w, h.min(ctx.h - 90.0).min(760.0));
+    }
     let list = selected(st).and_then(|c| list(st, c)).unwrap_or(0.0);
     (WIDTH, (frame(st) + list).min(ctx.h - 90.0).min(640.0))
 }
@@ -157,17 +217,15 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
-    for (n, row) in st.discord.clients.chunks(ACROSS).take(tab_rows(st)).enumerate() {
-        a.cut_top(if n > 0 { 4.0 } else { 0.0 });
-        // A short second row keeps the width of the tabs above.
-        let cells = st.discord.clients.len().min(ACROSS);
-        tabs(ui, row, a.cut_top(TABS).columns(cells, 4.0));
-    }
-    if tab_rows(st) > 0 {
-        a.cut_top(GAP);
-    }
     if st.discord.unsafe_ {
         ui.text(tr("Not every client could be set as asked"), a.cut_top(WARNING), 12.5, 600, c.bad);
+    }
+    if several(st) {
+        let r = a.cut_bottom(FOOT);
+        a.cut_bottom(GAP);
+        foot(ui, r);
+        ui.out.body = Some((a, cards(st, a.w).1));
+        return;
     }
     let Some(client) = selected(st) else {
         ui.center(tr("No Discord client is running"), a.cut_top(LINE), 13.0, 400, c.dim);
@@ -200,29 +258,6 @@ pub fn draw(ui: &mut Ui) {
     }
     if let Some(h) = list(st, client) {
         ui.out.body = Some((a, h));
-    }
-}
-
-fn tabs(ui: &mut Ui, row: &[ClientView], cells: Vec<Rect>) {
-    let (st, c) = (ui.st, ui.c);
-    let on = selected(st).map(|c| c.key);
-    for (client, cell) in row.iter().zip(cells) {
-        let chosen = on == Some(client.key);
-        let name = program(ui.st, client);
-        ui.p.fill(cell, 12.0, if chosen { c.raised } else { c.card });
-        let w = (ui.p.measure(name, 12.5, 600) + 25.0).min(cell.w - 8.0);
-        let mut row = cell.center(w, cell.h);
-        let icon = row.cut_left(18.0).center(18.0, 18.0);
-        mark(ui, client, icon);
-        if client.channel.is_some() {
-            ui.p.circle(icon.right() - 1.0, icon.bottom() - 1.0, 4.5, c.tint.0);
-            ui.p.circle(icon.right() - 1.0, icon.bottom() - 1.0, 3.2, c.good);
-        }
-        row.cut_left(6.0);
-        ui.text(name, row, 12.5, if chosen { 600 } else { 400 }, if chosen { c.text } else { c.dim });
-        let s = ui.spot(cell, name, 12.0, Act::Discord(DiscordAct::Tab(client.key)));
-        s.role = Role::Radio(chosen);
-        s.detail = client.channel.as_ref().map_or_else(String::new, |ch| channel_name(ch).to_string());
     }
 }
 
@@ -262,7 +297,7 @@ fn head(ui: &mut Ui, client: &ClientView, mut r: Rect) {
 fn title(ui: &mut Ui, client: &ClientView, mut r: Rect) {
     let (st, c) = (ui.st, ui.c);
     r = rect(r.x, r.y, r.w, r.h - 4.0);
-    let Some(server) = &st.discord_shown.server else {
+    let Some(server) = server(st, client) else {
         ui.text(tr("Not in a voice channel"), r, 12.5, 600, c.dim);
         return;
     };
@@ -327,9 +362,112 @@ fn who_hears(ui: &mut Ui, mut r: Rect) {
 }
 
 pub fn body(ui: &mut Ui) {
+    let st = ui.st;
+    if several(st) {
+        for (client, r) in st.discord.clients.iter().zip(cards(st, ui.p.area().w).0) {
+            card(ui, client, r);
+        }
+    } else if let Some(client) = selected(st) {
+        rows(ui, client, ui.p.area());
+    }
+}
+
+/// One of several clients: its name, whether it is the one that hears you, and its call.
+fn card(ui: &mut Ui, client: &ClientView, r: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let Some(client) = selected(st) else { return };
-    let mut a = ui.p.area();
+    let name = program(st, client);
+    ui.p.fill(r, 14.0, c.card);
+    let mut a = r.inset(RIM, RIM);
+    let mut top = a.cut_top(TOP);
+    let line = top;
+    let talk = (client.auth == Auth::SignedIn).then(|| top.cut_right(30.0).center(30.0, 30.0));
+    top.cut_right(8.0);
+    let state = match client.auth {
+        Auth::SigningIn => tr("Signing in…"),
+        Auth::SignedOut if client.user.is_some() => tr("Not signed in"),
+        Auth::SignedOut => tr("Connecting…"),
+        Auth::SignedIn if client.mic == Mic::Failed => tr("Could not confirm the mode"),
+        Auth::SignedIn if client.channel.is_none() => tr("Not in a voice channel"),
+        Auth::SignedIn => "",
+    };
+    // A call always shows. Everything else opens and closes.
+    if client.channel.is_none() && inside(st, client) > 0.0 {
+        let on = open(st, client);
+        ui.p.icon(if on { g::UP } else { g::DOWN }, top.cut_right(18.0), 11.0, c.faint);
+        top.cut_right(6.0);
+        let s = ui.spot(line, name, 10.0, Act::Discord(DiscordAct::Tab(client.key)));
+        s.role = Role::Toggle(on);
+        s.detail = state.into();
+    }
+    mark(ui, client, top.cut_left(24.0).center(24.0, 24.0));
+    top.cut_left(10.0);
+    if state.is_empty() {
+        ui.text(name, top, 13.0, 600, c.text);
+    } else {
+        ui.text(name, rect(top.x, top.y, top.w, 18.0), 13.0, 600, c.text);
+        ui.text(state, rect(top.x, top.y + 17.0, top.w, 16.0), 12.0, 400, if failed(client) { c.bad } else { c.dim });
+    }
+    if let Some(r) = talk {
+        let live = client.chosen;
+        ui.p.fill(r, 15.0, if live { c.accent } else { c.track });
+        ui.p.icon(g::MIC, r, 14.0, if live { c.on_accent } else { c.dim });
+        // Pressed again, nobody hears you.
+        let to = if live { Choice::Silent } else { Choice::Live(client.name.clone()) };
+        let label = format!("{}: {name}", tr("Talk here"));
+        let s = ui.spot(r, &label, 15.0, Act::Discord(DiscordAct::Choose(to)));
+        s.role = Role::Radio(live);
+        s.tip = Some(label);
+    }
+    if !open(st, client) || inside(st, client) == 0.0 {
+        return;
+    }
+    a.cut_top(6.0);
+    if client.auth == Auth::SignedOut {
+        let w = ui.p.measure(tr("Sign in"), 13.0, 600) + 40.0;
+        ui.button(a.center(w, SIGN_IN), None, tr("Sign in"), Kind::Primary, Act::Discord(DiscordAct::SignIn(client.key))).detail = name.into();
+        return;
+    }
+    if client.channel.is_some() {
+        head(ui, client, a.cut_top(HEAD));
+        a.cut_top(6.0);
+        controls(ui, client, a.cut_bottom(CONTROLS));
+        a.cut_bottom(6.0);
+    } else if server(st, client).is_some() {
+        title(ui, client, a.cut_top(TITLE));
+    }
+    rows(ui, client, a);
+}
+
+/// Under the cards: whether anybody hears you at all, and how the cards are laid out.
+fn foot(ui: &mut Ui, mut r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let side = st.cfg.discord.side_by_side;
+    let b = r.cut_right(FOOT);
+    r.cut_right(8.0);
+    ui.p.fill(b, 12.0, c.well);
+    // The layout it changes to: columns, or one over the other.
+    let q = b.center(16.0, 14.0);
+    let halves = if side { [rect(q.x, q.y, 16.0, 6.0), rect(q.x, q.y + 8.0, 16.0, 6.0)] } else { [rect(q.x, q.y, 7.0, 14.0), rect(q.x + 9.0, q.y, 7.0, 14.0)] };
+    for h in halves {
+        ui.p.stroke(h, 2.0, 1.4, c.text);
+    }
+    let label = if side { tr("Stack the calls") } else { tr("Show the calls side by side") };
+    ui.spot(b, label, 12.0, Act::Set(Rc::new(move |c| c.discord.side_by_side = !side))).tip = Some(label.into());
+    if !switching(st) {
+        return;
+    }
+    let text = tr("Who hears you");
+    let w = ui.p.measure(text, 12.5, 600).ceil() + 2.0;
+    ui.text(text, r.cut_left(w), 12.5, 600, c.dim);
+    r.cut_left(10.0);
+    let choice = |on: Choice, name: &str| (name.to_string(), st.discord.choice == on, Act::Discord(DiscordAct::Choose(on)));
+    let r = r.cut_right(r.w.min(220.0));
+    ui.segments(r, &[choice(Choice::Silent, tr("Nobody")), choice(Choice::Off, tr("Off"))]);
+}
+
+/// The people of a call, or what leads into one.
+fn rows(ui: &mut Ui, client: &ClientView, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
     let key = client.key;
     if let Some(ch) = &client.channel {
         let own = client.user.as_ref().map(|u| u.id.as_str());
@@ -338,7 +476,7 @@ pub fn body(ui: &mut Ui) {
         }
         return;
     }
-    if let Some(server) = &st.discord_shown.server {
+    if let Some(server) = server(st, client) {
         let rooms = client.rooms.as_ref().filter(|r| r.0 == *server).map(|r| &r.1);
         if rooms.is_none_or(|r| r.is_empty()) {
             let line = if rooms.is_none() { tr("Loading…") } else { tr("No voice channels") };
@@ -374,9 +512,9 @@ pub fn body(ui: &mut Ui) {
 fn person(ui: &mut Ui, key: Key, p: &Person, own: bool, row: Rect) {
     let (st, c) = (ui.st, ui.c);
     let id = &p.user.id;
-    let open = !own && [&st.discord_shown.person, &st.discord_shown.pointed].iter().any(|x| x.as_deref() == Some(id));
+    let open = !own && [&st.discord_shown.person, &st.discord_shown.pointed].iter().any(|x| x.as_ref().is_some_and(|x| x.0 == key && x.1 == *id));
     let state: Vec<&str> = [(p.speaking, tr("Speaking")), (p.muted, tr("Muted")), (p.deafened, tr("Deafened"))].into_iter().filter_map(|(on, t)| on.then_some(t)).collect();
-    let spot = ui.spot(row, &p.name, 12.0, if own { Act::None } else { Act::Discord(DiscordAct::Person(id.clone())) });
+    let spot = ui.spot(row, &p.name, 12.0, if own { Act::None } else { Act::Discord(DiscordAct::Person(key, id.clone())) });
     spot.detail = state.join(", ");
     if own {
         spot.glow = None;

@@ -103,7 +103,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.order = vec![Island::Discord, Island::Status, Island::Pill];
             return Some(vec![]);
         }
-        "discord" | "discord-three" | "discord-servers" | "discord-rooms" | "discord-out" => {
+        "discord" | "discord-three" | "discord-side" | "discord-servers" | "discord-rooms" | "discord-out" => {
             discord(st, name);
             What::Widget(Island::Discord)
         }
@@ -521,7 +521,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 }
 
 /// Made-up clients of Discord: in a call, several of them, out of a call, or not signed in.
-fn discord(st: &mut State, what: &str) {
+pub(crate) fn discord(st: &mut State, what: &str) {
     use smooth_core::discord::{Auth, Channel, ClientView, Mic, Person, Room, Server, User};
     let person = |id: u64, name: &str, speaking, muted, deafened| Person {
         user: User { id: (id << 22).to_string(), ..Default::default() },
@@ -558,8 +558,8 @@ fn discord(st: &mut State, what: &str) {
         rooms: None,
     };
     let mut one = client(1, "discord", r"C:\Apps\Discord\Discord.exe");
-    if matches!(what, "discord" | "discord-three") {
-        (one.channel, one.ping, one.muted) = (Some(channel), Some(38), true);
+    if matches!(what, "discord" | "discord-three" | "discord-side") {
+        (one.channel, one.ping, one.muted) = (Some(channel.clone()), Some(38), true);
     }
     if what == "discord-out" {
         one.auth = Auth::SignedOut;
@@ -569,9 +569,13 @@ fn discord(st: &mut State, what: &str) {
         st.discord_shown.server = Some("8".into());
     }
     st.discord.clients = vec![one];
-    if what == "discord-three" {
+    if matches!(what, "discord-three" | "discord-side") {
+        st.cfg.discord.side_by_side = what == "discord-side";
         st.discord.clients.push(client(2, "discordcanary", r"C:\Apps\DiscordCanary\app-1.0\DiscordCanary.exe"));
         st.discord.clients.push(client(3, "discordcanary", r"C:\Apps\DiscordCanary\phoenix-2.0.1\DiscordCanary.exe"));
+        let two = &mut st.discord.clients[1];
+        let people = channel.people[..2].iter().cloned().map(|p| Person { muted: false, ..p }).collect();
+        (two.channel, two.ping) = (Some(Channel { name: "Raid night".into(), server: "Tide Table".into(), people, ..channel }), Some(112));
         st.discord.clients[0].chosen = true;
         st.discord.choice = smooth_core::discord::Choice::Live("discord".into());
     }

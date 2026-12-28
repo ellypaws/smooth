@@ -194,8 +194,8 @@ pub enum DiscordAct {
     Tab(smooth_core::discord::Key),
     /// The voice channels of a server, or back to the servers.
     Server(smooth_core::discord::Key, Option<String>),
-    /// Puts the controls of another person out, or away.
-    Person(String),
+    /// Puts the controls of another person in a client's call out, or away.
+    Person(smooth_core::discord::Key, String),
 }
 
 /// What happens when something is clicked.
