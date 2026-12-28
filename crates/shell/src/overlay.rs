@@ -217,6 +217,8 @@ pub struct Overlay {
     unseen: bool,
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
+    /// Whether a window is in the left and in the right corner of that edge.
+    taken: (bool, bool),
     hide_at: Option<Instant>,
 }
 
@@ -280,6 +282,7 @@ impl Overlay {
             alone: false,
             unseen: false,
             kept_off: false,
+            taken: (false, false),
             hide_at: None,
         };
         win::visible(show, true);
@@ -723,16 +726,45 @@ impl Overlay {
         self.bar.iter().any(|(i, s)| self.side.shows(*i) && matches!(s.what, What::Island(_)) && x >= s.rect.x && x < s.rect.right())
     }
 
+    /// How thick the part of a hidden bar is that waits for the pointer.
+    fn strip(&self, st: &State) -> i32 {
+        (st.cfg.bar.reach_on(&self.m.key, self.m.primary) * self.scale).round().max(2.0) as i32
+    }
+    /// Pixels a corner of this width takes. It holds the buttons of a window, which follow the
+    /// scaling of the screen and not the size chosen for the bar.
+    fn corner_width(&self, width: f32) -> i32 {
+        ((width * self.m.scale).round() as i32).min(self.m.w)
+    }
+    /// The parts of the strip that lie in the two corners.
+    pub fn corners(&self, st: &State) -> [(i32, i32, i32, i32); 2] {
+        let (left, right) = st.cfg.bar.corners_on(&self.m.key, self.m.primary);
+        let (m, bottom) = (&self.m, self.m.y + self.strip(st));
+        let (left, right) = (self.corner_width(left), self.corner_width(right));
+        [(m.x, m.y, m.x + left, bottom), (m.x + m.w - right, m.y, m.x + m.w, bottom)]
+    }
+    /// Pixels at the left and right end of the edge that are left to the windows there.
+    pub fn free(&self, st: &State) -> (i32, i32) {
+        let (left, right) = st.cfg.bar.corners_on(&self.m.key, self.m.primary);
+        let of = |taken: bool, width: f32| if taken { self.corner_width(width) } else { 0 };
+        (of(self.taken.0, left), of(self.taken.1, right))
+    }
+    /// Note in which corners there is a window.
+    pub fn take(&mut self, st: &State, taken: (bool, bool)) {
+        if std::mem::replace(&mut self.taken, taken) != taken {
+            self.mask(st);
+        }
+    }
+
     /// Take clicks exactly where there is glass.
     pub fn mask(&mut self, st: &State) {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
         if self.side != Side::Here && !self.kept_off {
             // Moving the pointer into this area shows the bar.
-            let strip = (st.cfg.bar.reach_on(&self.m.key, self.m.primary) * k).round().max(2.0) as i32;
+            let strip = self.strip(st);
             let y = if self.ctx.edge == Edge::Bottom { self.m.h - strip } else { 0 };
-            let (left, right) = st.cfg.bar.corners_on(&self.m.key, self.m.primary);
-            let (from, to) = ((left * k).round() as i32, self.m.w - (right * k).round() as i32);
+            let (left, right) = self.free(st);
+            let (from, to) = (left, self.m.w - right);
             if from < to {
                 v.push((from, y, to, y + strip, 0));
             }

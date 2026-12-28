@@ -732,6 +732,8 @@ impl App {
                 }
             }
             Tick::Reveal => {
+                // A window may have come into the corner by now.
+                self.look_around();
                 if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.in_reach(s)) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
@@ -1555,7 +1557,13 @@ impl App {
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
-        wins::FOLLOW.store(self.screens.iter().any(|s| c.bar.hide_on(&s.m.key, s.m.primary) == Hide::Covered), Relaxed);
+        // A hidden bar at the top has to hear of a window being maximised, to leave it its corners.
+        let follows = |s: &Overlay| match c.bar.hide_on(&s.m.key, s.m.primary) {
+            Hide::Covered => true,
+            Hide::Always => c.bar.edge_on(&s.m.key, s.m.primary) == Edge::Top,
+            Hide::Never => false,
+        };
+        wins::FOLLOW.store(self.screens.iter().any(follows), Relaxed);
         let on = c.bar.reserve_space && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
             s.reserve(on && c.bar.hide_on(&s.m.key, s.m.primary) == Hide::Never);
@@ -1725,6 +1733,14 @@ impl App {
             }
             self.dirty |= topic::CLOCK;
         }
+        for s in &mut self.screens {
+            let hides = self.st.cfg.bar.hide_on(&s.m.key, s.m.primary) != Hide::Never;
+            let [left, right] = s.corners(&self.st).map(|c| {
+                // A corner of no width is nobody's.
+                hides && c.0 < c.2 && self.st.wins.iter().any(|w| !w.minimized && wins::reaches(w.hwnd, s.m.id, c))
+            });
+            s.take(&self.st, (left, right));
+        }
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
             let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
@@ -1817,9 +1833,9 @@ impl App {
     }
     /// Whether the pointer is in a top corner that is left to the window below.
     fn in_corner(&self, s: &Overlay) -> bool {
-        let (left, right) = self.st.cfg.bar.corners_on(&s.m.key, s.m.primary);
-        let x = (self.pointer().0 - s.m.x) as f32;
-        self.depth(s).is_some() && (x < left * s.scale || x >= s.m.w as f32 - right * s.scale)
+        let (left, right) = s.free(&self.st);
+        let x = self.pointer().0 - s.m.x;
+        self.depth(s).is_some() && (x < left || x >= s.m.w - right)
     }
     pub fn at_edge(&self, s: &Overlay) -> bool {
         !self.in_corner(s) && self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
