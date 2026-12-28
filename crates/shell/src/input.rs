@@ -8,10 +8,10 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Align, Bar, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
-use smooth_core::layout::{drop_index, move_item};
+use smooth_core::layout::{align_at, drop_index, move_item};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -592,14 +592,25 @@ impl App {
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
-        // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
-        let mut order = self.st.cfg.bar.order.clone();
+        let (s, bar) = (&self.screens[n], &self.st.cfg.bar);
+        let others = |k: Align| s.bar.iter().filter(move |b| b.0 != i && bar.align(b.0) == k).map(|b| (b.0, b.1.rect));
+        let left = others(Align::Left).map(|o| o.1.right()).reduce(f32::max);
+        let right = others(Align::Right).map(|o| o.1.x).reduce(f32::min);
+        let to = align_at(x, s.ctx.w, left, right);
+        // The first island of that row to the right of the pointer comes after it.
+        let next = others(to).filter(|o| o.1.cx() > x).min_by(|a, b| a.1.x.total_cmp(&b.1.x)).map(|o| o.0);
+        let moved = bar.align(i) != to;
+        let mut order = bar.order.clone();
         order.retain(|o| *o != i);
         let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
         order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
+        if moved || order != self.st.cfg.bar.order {
+            self.set(|c| {
+                c.bar.order = order;
+                if moved {
+                    c.bar.set_align(i, to);
+                }
+            });
         }
     }
 

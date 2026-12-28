@@ -22,6 +22,10 @@ choice!(
     AppsOn { Everywhere, MainAndOwn, Own }
 );
 choice!(
+    /// The section of the bar an island belongs to.
+    Align { Middle, Left, Right }
+);
+choice!(
     /// When the bar leaves by itself.
     Hide { Never, Covered, Always }
 );
@@ -185,6 +189,9 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// Islands in the left and right sections, ordered as in `order`.
+    pub left: Vec<Island>,
+    pub right: Vec<Island>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -209,6 +216,34 @@ pub struct Bar {
 }
 
 impl Bar {
+    pub fn align(&self, i: Island) -> Align {
+        match i {
+            _ if self.left.contains(&i) => Align::Left,
+            _ if self.right.contains(&i) => Align::Right,
+            _ => Align::Middle,
+        }
+    }
+    pub fn set_align(&mut self, i: Island, to: Align) {
+        self.left.retain(|x| *x != i);
+        self.right.retain(|x| *x != i);
+        match to {
+            Align::Middle => {}
+            Align::Left => self.left.push(i),
+            Align::Right => self.right.push(i),
+        }
+    }
+    /// Show an island there, or take it off the bar.
+    pub fn place(&mut self, i: Island, to: Option<Align>) {
+        match to {
+            None => self.order.retain(|x| *x != i),
+            Some(to) => {
+                if !self.order.contains(&i) {
+                    self.order.push(i);
+                }
+                self.set_align(i, to);
+            }
+        }
+    }
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -217,6 +252,7 @@ impl Bar {
             if !self.order.contains(&Island::Tray) {
                 let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
                 self.order.insert(at, Island::Tray);
+                self.set_align(Island::Tray, self.align(Island::Status));
             }
         }
     }
@@ -341,6 +377,8 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            left: vec![],
+            right: vec![],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -450,6 +488,9 @@ impl Config {
         }
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        seen.clear();
+        self.bar.left.retain(|i| seen.insert(*i));
+        self.bar.right.retain(|i| seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
@@ -490,6 +531,29 @@ mod tests {
         assert!(!saved.bar.magnify);
     }
 
+    #[test]
+    fn the_tray_starts_next_to_the_clock() {
+        let mut c = Config::parse("[bar]\nright = ['status']");
+        c.bar.toggle_tray_pin("app:chat:1");
+        assert_eq!(c.bar.align(Island::Tray), Align::Right);
+        // Moved away later, it stays there.
+        c.bar.set_align(Island::Tray, Align::Left);
+        c.bar.toggle_tray_pin("app:mail:1");
+        assert_eq!(c.bar.align(Island::Tray), Align::Left);
+    }
+    #[test]
+    fn an_island_is_in_one_section_only() {
+        let mut c = Config::parse("[bar]\nleft = ['disk', 'disk', 'tray']\nright = ['tray', 'status']");
+        assert_eq!((c.bar.left.clone(), c.bar.right.clone()), (vec![Island::Disk, Island::Tray], vec![Island::Status]));
+        c.bar.set_align(Island::Tray, Align::Right);
+        assert_eq!((c.bar.align(Island::Tray), c.bar.align(Island::Pill)), (Align::Right, Align::Middle));
+        c.bar.place(Island::Github, Some(Align::Left));
+        c.bar.place(Island::Disk, None);
+        assert!(c.bar.order.contains(&Island::Github) && !c.bar.order.contains(&Island::Disk));
+        assert_eq!(c.bar.align(Island::Disk), Align::Left, "its section is remembered");
+        let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(saved, c);
+    }
     #[test]
     fn round_trip() {
         let mut c = Config::default();

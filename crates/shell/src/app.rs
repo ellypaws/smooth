@@ -1451,9 +1451,12 @@ impl App {
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
         for s in &self.screens {
-            let reaches = |w: &wins::Win| !w.minimized && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
-            if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
-                self.reached.push(s.m.id);
+            if self.st.cfg.bar.hide == Hide::Covered {
+                let areas = s.areas(&self.st);
+                let reaches = |w: &wins::Win| !w.minimized && areas.iter().any(|&a| wins::reaches(w.hwnd, s.m.id, a));
+                if self.st.wins.iter().any(reaches) {
+                    self.reached.push(s.m.id);
+                }
             }
             // What is in front on that screen decides, not only what has the keyboard.
             let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
