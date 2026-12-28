@@ -1,6 +1,6 @@
 //! What makes the bar feel alive: coming out from under the pointer, icons that give way and hop,
 //! light spreading from a click. All of it runs in the compositor. Sizes are physical pixels.
-use crate::glass::{fade, go, scale, single, span, ui_color, Glass};
+use crate::glass::{fade, go, put, scale, single, span, ui_color, Glass};
 use crate::{Bitmap, Gfx, Painter};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
@@ -26,6 +26,8 @@ pub struct Carrier {
     pub visual: ContainerVisual,
     /// From when on nothing of it can be seen.
     gone: Cell<Option<Instant>>,
+    /// When it has arrived.
+    home: Cell<Option<Instant>>,
 }
 
 impl Carrier {
@@ -33,11 +35,12 @@ impl Carrier {
         let visual = gfx.compositor.CreateContainerVisual()?;
         visual.Children()?.InsertAtTop(&glass.root)?;
         glass.rest(&visual.cast()?)?;
-        Ok(Carrier { visual, gone: Cell::new(None) })
+        Ok(Carrier { visual, gone: Cell::new(None), home: Cell::new(None) })
     }
     /// Out of sight, at once.
     pub fn stow(&self) -> Result<()> {
         self.gone.set(Some(Instant::now()));
+        self.home.set(None);
         fade(&self.visual, None, 0.0, Duration::ZERO, Duration::ZERO)
     }
     /// Come from there to where it belongs. If it has not quite left yet, it just turns around.
@@ -48,11 +51,27 @@ impl Carrier {
         go(&self.visual, h!("Offset.X"), start(from.x), 0.0, on, after)?;
         go(&self.visual, h!("Offset.Y"), start(from.y), 0.0, on, after)?;
         scale(&self.visual, start(from.scale), 1.0, on, after)?;
+        let way = on.map_or(0.0, |s| s.settle(0.002));
+        self.home.set(Some(Instant::now() + after + time.max(Duration::from_secs_f32(way)) + Duration::from_millis(50)));
         fade(&self.visual, start(0.0), 1.0, time, after)
+    }
+    /// Make sure of its place and size once it has arrived. Each number moves on its own, and one that got
+    /// lost on the way would leave it squeezed until it goes again. Returns when to call again.
+    pub fn tick(&self, now: Instant) -> Option<Instant> {
+        let t = self.home.get()?;
+        if now < t {
+            return Some(t);
+        }
+        self.home.set(None);
+        for (name, v) in [(h!("Offset.X"), 0.0), (h!("Offset.Y"), 0.0), (h!("Scale.X"), 1.0), (h!("Scale.Y"), 1.0), (h!("Opacity"), 1.0)] {
+            let _ = put(&self.visual, name, v);
+        }
+        None
     }
     /// Go there, and disappear only on the last part of the way: fading starts fast, and would hide the rest.
     pub fn leave(&self, to: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<()> {
         self.gone.set(Some(Instant::now() + after + time));
+        self.home.set(None);
         go(&self.visual, h!("Offset.X"), None, to.x, on, after)?;
         go(&self.visual, h!("Offset.Y"), None, to.y, on, after)?;
         scale(&self.visual, None, to.scale, on, after)?;

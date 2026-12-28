@@ -1192,6 +1192,9 @@ impl Overlay {
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.folder, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
         }
+        for (_, c) in &self.carriers {
+            soon(c.tick(now));
+        }
         self.leaving.retain_mut(|(s, c)| {
             let t = s.tick(now);
             soon(t);
