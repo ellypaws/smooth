@@ -51,6 +51,21 @@ pub fn rows<K: Copy>(left: &[Item<K>], middle: &[Item<K>], right: &[Item<K>], wi
     out
 }
 
+/// What islands cover from left to right, given each as `(left, right)`. Those no further than `join` apart count as
+/// one, those without width not at all.
+pub fn covered(islands: impl IntoIterator<Item = (f32, f32)>, join: f32) -> Vec<(f32, f32)> {
+    let mut all: Vec<_> = islands.into_iter().filter(|i| i.1 > i.0).collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    all.dedup_by(|next, last| {
+        let near = next.0 - last.1 <= join;
+        if near {
+            last.1 = last.1.max(next.1);
+        }
+        near
+    });
+    all
+}
+
 /// Which row something dropped at `x` joins. The ends begin with whoever is dragged into the corner, and reach
 /// as far as what is in them.
 pub fn align_at(x: f32, width: f32, left_end: Option<f32>, right_start: Option<f32>) -> Align {
@@ -221,6 +236,13 @@ mod tests {
         assert_eq!(grow(&p, 's', 400.0, 1.0, 1920.0, 8.0, 8.0)[..2], p[..2]);
         let g = grow(&p, 'd', 1000.0, 0.0, 1920.0, 8.0, 8.0);
         assert_eq!((g[0].x, g[1].x, g[2]), (8.0, 1016.0, p[2]));
+    }
+    #[test]
+    fn the_room_between_sections_is_not_covered() {
+        let p = rows(&[it('d', 100.0)], &[it('p', 200.0), it('e', 0.0), it('a', 300.0)], &[it('s', 140.0)], 1920.0, 8.0, 8.0);
+        let c = covered(p.iter().map(|p| (p.x, p.x + p.w)), 16.0);
+        assert_eq!(c, [(8.0, 108.0), (p[1].x, p[3].x + 300.0), (1772.0, 1912.0)]);
+        assert_eq!(covered([(10.0, 10.0)], 16.0), []);
     }
     #[test]
     fn dropping_in_a_corner_selects_that_side() {
