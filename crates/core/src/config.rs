@@ -394,9 +394,7 @@ impl Bar {
         }
     }
     pub fn edge_on(&self, screen: &str, main: &str) -> Edge {
-        self.screens.get(screen).and_then(|s| s.edge)
-            .or_else(|| Self::others_apply(screen, main).then_some(self.others.edge).flatten())
-            .unwrap_or(self.edge)
+        self.screens.get(screen).and_then(|s| s.edge).or_else(|| Self::others_apply(screen, main).then_some(self.others.edge).flatten()).unwrap_or(self.edge)
     }
     pub fn set_edge(&mut self, edge: Edge, scope: &ScreenScope, main: &str) {
         let own = (edge != self.inherited_edge(scope, main)).then_some(edge);
@@ -447,9 +445,7 @@ impl Bar {
         self.effective_island(i, self.screens.get(screen), Self::others_apply(screen, main))
     }
     fn effective_island(&self, i: Island, own: Option<&OnScreen>, secondary: bool) -> bool {
-        own.and_then(|s| Self::island_choice(s, i))
-            .or_else(|| if secondary { Self::island_choice(&self.others, i) } else { None })
-            .unwrap_or_else(|| self.zone(i).is_some())
+        own.and_then(|s| Self::island_choice(s, i)).or_else(|| if secondary { Self::island_choice(&self.others, i) } else { None }).unwrap_or_else(|| self.zone(i).is_some())
     }
     pub fn show_island(&mut self, island: Island, show: bool, scope: &ScreenScope, main: &str) {
         let own = (show != self.inherited_island(island, scope, main)).then_some(show);

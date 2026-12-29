@@ -161,8 +161,10 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::Screens => {
             let now = st.screen_scope();
             let line = |scope: ScreenScope, label: &str| i(if now == scope { g::CHECK } else { NONE }, label, Act::Scope(scope));
-            [line(ScreenScope::All, tr("All screens")), line(ScreenScope::Others, tr("All except the main one"))].into_iter()
-                .chain(st.choice().iter().map(|d| line(ScreenScope::Screen(d.key.clone()), &d.name))).collect()
+            [line(ScreenScope::All, tr("All screens")), line(ScreenScope::Others, tr("All except the main one"))]
+                .into_iter()
+                .chain(st.choice().iter().map(|d| line(ScreenScope::Screen(d.key.clone()), &d.name)))
+                .collect()
         }
         Menu::Date => {
             let line = |d: DateShows| {

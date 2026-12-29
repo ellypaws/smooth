@@ -734,7 +734,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.displays = [(1, "DELL U2723QE", 0.0, 0.0), (2, "LG ULTRAGEAR (1)", -1920.0, 0.0), (3, "LG ULTRAGEAR (2)", 1920.0, -240.0)]
-        .map(|(monitor, name, x, y)| Display { monitor, key: name.into(), name: name.into(), bounds: rect(x, y, 1920.0, 1080.0) }).to_vec();
+        .map(|(monitor, name, x, y)| Display { monitor, key: name.into(), name: name.into(), bounds: rect(x, y, 1920.0, 1080.0) })
+        .to_vec();
     st.bars = vec![1, 2, 3];
     st.mode = Some(os::power::Mode::Balanced);
     st.can_hibernate = true;

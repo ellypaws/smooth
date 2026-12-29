@@ -554,8 +554,7 @@ fn islands(l: &mut List) {
         };
         l.section(tr("Islands"));
         for i in Island::ALL.iter().copied() {
-            if i == Island::Pill && keys.contains(&main) || i == Island::Apps && scope == ScreenScope::Others
-                || i == Island::Tray && cfg.bar.tray_pins.is_empty() {
+            if i == Island::Pill && keys.contains(&main) || i == Island::Apps && scope == ScreenScope::Others || i == Island::Tray && cfg.bar.tray_pins.is_empty() {
                 continue;
             }
             let count = keys.iter().filter(|&&key| cfg.bar.shows_on(i, key, main)).count();
@@ -569,7 +568,13 @@ fn islands(l: &mut List) {
             };
             let reset = (mixed || on != inherited).then(|| set(inherited));
             let here = st.only().is_some_and(|d| d.monitor == l.ui.ctx.monitor);
-            let sub = if mixed { tr("On some screens") } else if here { l.room(i) } else { "" };
+            let sub = if mixed {
+                tr("On some screens")
+            } else if here {
+                l.room(i)
+            } else {
+                ""
+            };
             l.switch_reset(island_name(i), sub, on, set(!on), reset);
         }
         if keys.iter().filter_map(|&key| cfg.bar.screens.get(key)).any(|s| s.rows.is_some()) || scope == ScreenScope::Others && cfg.bar.others.rows.is_some() {
