@@ -477,7 +477,7 @@ impl Bar {
         self.effective_rows(self.screens.get(screen), Self::others_apply(screen, main))
     }
     fn effective_rows(&self, own: Option<&OnScreen>, secondary: bool) -> IslandRows {
-        let rows = own.and_then(|s| s.rows.as_ref()).or_else(|| if secondary { self.others.rows.as_ref() } else { None });
+        let rows = own.and_then(|s| s.rows.as_ref()).or(if secondary { self.others.rows.as_ref() } else { None });
         let mut layout = rows.cloned().unwrap_or_else(|| Self::ZONES.map(|z| self.row(z).clone()));
         let show = |i| self.effective_island(i, own, secondary);
         for row in &mut layout {
