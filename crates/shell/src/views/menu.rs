@@ -3,19 +3,19 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Island, Scope};
+use smooth_core::config::{DateShows, Island, ScreenScope};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
 use smooth_core::stash::StashKind;
+use std::rc::Rc;
 
 struct Item {
     glyph: char,
     label: String,
     act: Act,
     bad: bool,
-    /// Has a button that shows the other ways to hide.
-    more: bool,
+    more: Option<bool>,
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
@@ -33,30 +33,9 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
-/// The ways to hide an island from the menu of one screen. Only those with a different result are offered.
-fn hiding(st: &State, monitor: isize, island: Island) -> Vec<(&'static str, Scope)> {
-    let (key, main) = st.display(monitor);
-    let on: Vec<_> = st.displays.iter().filter(|m| st.cfg.bar.islands_on(&m.key, m.primary).contains(&island)).collect();
-    // The clock and the pill stay on the main screen, the apps on every screen.
-    let own = !island.fixed();
-    if island == Island::Apps || main && !own {
-        return vec![];
-    }
-    if st.displays.len() < 2 {
-        return if own { vec![(tr("Hide from the bar"), Scope::All)] } else { vec![] };
-    }
-    let mut v = vec![(tr("Hide on this screen"), Scope::Screen(key.into()))];
-    if !main && on.len() > 2 && on.iter().any(|m| m.primary) {
-        v.push((tr("Show on the main screen only"), Scope::Others));
-    }
-    if own && on.len() > 1 {
-        v.push((tr("Hide on every screen"), Scope::All));
-    }
-    v
-}
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, more: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, more: false });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, more: None });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, more: None });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -83,11 +62,12 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
             if open {
                 v.push(None);
-                v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
                 // Explorer is also the desktop.
                 if !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
                     v.push(bad(g::STOP, tr("End task"), Act::EndTask(id.clone())));
                 }
+                // Last, where Windows has it.
+                v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
             }
             v
         }
@@ -105,27 +85,40 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, more: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, more: None };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
-        Menu::Island(island) => {
+        Menu::Island(island, expanded) => {
             let island = *island;
-            let main_key = st.main_key();
-            let mut v: Vec<_> = hiding(st, monitor, island)
-                .into_iter()
-                .map(|(label, scope)| {
-                    let main_key = main_key.clone();
-                    i(g::HIDE, label, Act::Set(std::rc::Rc::new(move |c| c.bar.show_island(island, false, &scope, &main_key))))
-                })
-                .collect();
-            if v.len() > 1 {
-                if let Some(first) = &mut v[0] {
-                    first.more = true;
+            let mut v = Vec::new();
+            let key = st.key(monitor);
+            let bar = &st.cfg.bar;
+            let global = !island.fixed() && island != Island::Tray;
+            let main = st.main_key();
+            let hide = |scope| {
+                let main = main.to_owned();
+                Act::Set(Rc::new(move |c| c.bar.show_island(island, false, &scope, &main)))
+            };
+            if key.is_empty() && global {
+                v.push(i(g::HIDE, tr("Hide from the bar"), hide(ScreenScope::All)));
+            } else if !key.is_empty() && island != Island::Apps && (global || island == Island::Tray || monitor != st.main) {
+                v.push(i(g::HIDE, tr("Hide on this screen"), hide(ScreenScope::Screen(key.to_owned()))));
+                let others = st.choice().iter().skip(1).any(|d| d.monitor != monitor && bar.shows_on(island, &d.key, main));
+                if key != main && bar.shows_on(island, main, main) && others {
+                    v.push(i(g::HIDE, tr("Show on the main screen only"), hide(ScreenScope::Others)));
                 }
-                if !st.more_hiding {
+                if global && st.choice().iter().any(|d| d.monitor != monitor && bar.shows_on(island, &d.key, main)) {
+                    v.push(i(g::HIDE, tr("Hide on every screen"), hide(ScreenScope::All)));
+                }
+            }
+            if v.len() > 1 {
+                if let Some(first) = v[0].as_mut() {
+                    first.more = Some(*expanded);
+                }
+                if !expanded {
                     v.truncate(1);
                 }
             }
@@ -140,11 +133,14 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             if st.update.newer().is_some() {
                 v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
             }
+            if !super::bar::opens_quick(st) {
+                v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
+            }
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
-                i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))),
                 None,
-                i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+                i(g::SPEED, tr("Task Manager"), Act::Url(smooth_platform::util::system("taskmgr.exe"))),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,
                 i(g::CLOSE, tr("Quit"), Act::Quit),
@@ -162,14 +158,38 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
         }
-        Menu::Power => vec![
-            i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
-            i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
-            i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)),
-            None,
-            i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
-            i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
-        ],
+        Menu::Screens => {
+            let now = st.screen_scope();
+            let line = |scope: ScreenScope, label: &str| i(if now == scope { g::CHECK } else { NONE }, label, Act::Scope(scope));
+            [line(ScreenScope::All, tr("All screens")), line(ScreenScope::Others, tr("All except the main one"))].into_iter()
+                .chain(st.choice().iter().map(|d| line(ScreenScope::Screen(d.key.clone()), &d.name))).collect()
+        }
+        Menu::Date => {
+            let line = |d: DateShows| {
+                let act = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.status.date = d));
+                i(if st.cfg.status.date == d { g::CHECK } else { NONE }, &super::settings::date_name(st, d), act)
+            };
+            DateShows::ALL.iter().map(|d| line(*d)).collect()
+        }
+        Menu::Keyboard => {
+            let now = &st.keyboard;
+            let mut v: Vec<_> = now.layouts.iter().map(|l| i(if l.id == now.id { g::CHECK } else { NONE }, &l.name, Act::Keyboard(l.id))).collect();
+            v.extend([None, i(g::SETTINGS, tr("Language settings"), Act::Url("ms-settings:regionlanguage".into()))]);
+            v
+        }
+        Menu::Power => {
+            let mut v = vec![i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)), i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep))];
+            if st.can_hibernate {
+                v.push(i(g::HIBERNATE, tr("Hibernate"), Act::Session(Session::Hibernate)));
+            }
+            v.extend([
+                i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)),
+                None,
+                i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
+                i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
+            ]);
+            v
+        }
         Menu::Tray(pid, key) => {
             let (glyph, label) = if st.cfg.bar.tray_pins.contains(key) { (g::UNPIN, tr("Unpin from the bar")) } else { (g::PIN, tr("Pin to the bar")) };
             let mut rows = vec![i(glyph, label, super::quick::toggle_pin(key.clone()))];
@@ -210,8 +230,10 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
-    let w =
-        v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 } + if i.more { MORE } else { 0.0 });
+    let w = v.iter().flatten().map(|i| {
+        let measured = sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0;
+        measured - if i.glyph == QUESTION { 28.0 } else { 0.0 } + if i.more.is_some() { MORE } else { 0.0 }
+    });
     let w = w.fold(120.0, f32::max).min(320.0);
     (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
 }
@@ -226,10 +248,10 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             continue;
         };
         let mut r = a.cut_top(ROW);
-        if i.more {
-            let q = r.cut_right(MORE);
-            ui.p.icon(if ui.st.more_hiding { g::UP } else { g::DOWN }, q, 11.0, c.dim);
-            ui.spot(q, tr("More ways to hide"), 11.0, Act::MoreHiding);
+        if let Some(expanded) = i.more {
+            let right = r.cut_right(MORE);
+            ui.p.icon(if expanded { g::UP } else { g::DOWN }, right, 11.0, c.dim);
+            ui.spot(right, tr("More ways to hide"), 11.0, Act::MoreHiding);
         }
         if i.glyph == QUESTION {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
