@@ -23,6 +23,10 @@ choice!(
     AppsOn { Everywhere, MainAndOwn, Own }
 );
 choice!(
+    /// Where the tray icons that are not on the bar are.
+    HiddenTray { Quick, Popup, Both }
+);
+choice!(
     /// Where on the bar an island is: in the row in the middle of the screen, or in one of those at its ends.
     Zone { Middle, Left, Right }
 );
@@ -316,6 +320,8 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// Where the other icons are. The popup opens from a button next to the pinned ones.
+    pub hidden_tray: HiddenTray,
 }
 
 /// Where a screen differs from the others. What is not said here follows the settings for all of them.
@@ -450,7 +456,7 @@ impl Bar {
     }
     /// What is pinned needs an island. It starts next to the clock, wherever that is.
     fn place_tray(&mut self) {
-        if self.zone(Island::Tray).is_none() && !self.tray_pins.is_empty() {
+        if self.zone(Island::Tray).is_none() && (!self.tray_pins.is_empty() || self.tray_popup()) {
             let row = self.row_mut(self.zone(Island::Status).unwrap_or_default());
             let at = row.iter().position(|i| *i == Island::Status).unwrap_or(0);
             row.insert(at, Island::Tray);
@@ -482,6 +488,15 @@ impl Bar {
         self.screens.retain(|_, s| *s != OnScreen::default());
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
         self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+    }
+    pub fn hide_tray_in(&mut self, place: HiddenTray) {
+        self.hidden_tray = place;
+        if self.tray_popup() {
+            self.place_tray();
+        }
+    }
+    pub fn tray_popup(&self) -> bool {
+        self.hidden_tray != HiddenTray::Quick
     }
 }
 
@@ -710,6 +725,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            hidden_tray: HiddenTray::Quick,
         }
     }
 }
@@ -832,6 +848,9 @@ impl Config {
         let size = &mut self.general.size;
         *size = if size.is_finite() { size.clamp(General::SIZE_MIN, General::SIZE_MAX).round() } else { 100.0 };
         self.bar.repair();
+        if self.bar.tray_popup() {
+            self.bar.place_tray();
+        }
         let mut seen = std::collections::HashSet::new();
         self.quick.tiles.retain(|t| seen.insert(*t));
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
@@ -984,6 +1003,18 @@ mod tests {
         c.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(c.bar.order.last(), Some(&Island::Tray));
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+    }
+    #[test]
+    fn choosing_the_popup_adds_the_tray_island() {
+        let mut c = Config::default();
+        assert!(!c.bar.tray_popup() && !c.bar.order.contains(&Island::Tray));
+        for place in [HiddenTray::Popup, HiddenTray::Both] {
+            c.bar.hide_tray_in(place);
+            assert!(c.bar.tray_popup() && c.bar.order.windows(2).any(|pair| pair == [Island::Tray, Island::Status]));
+            assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        }
+        assert!(Config::parse("[bar]\nhidden_tray = 'popup'").bar.order.contains(&Island::Tray), "also when written by hand");
     }
     #[test]
     fn an_island_is_in_one_row_only() {

@@ -20,6 +20,46 @@ fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
 }
 
+/// The icons listed in Quick settings: none if they are only in the popup.
+fn listed(st: &State) -> Vec<usize> {
+    if st.cfg.bar.hidden_tray == smooth_core::config::HiddenTray::Popup {
+        vec![]
+    } else {
+        tray(st)
+    }
+}
+
+const CELL: f32 = 42.0;
+fn columns(n: usize) -> usize {
+    n.clamp(1, 5)
+}
+pub fn tray_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let n = super::bar::off_the_bar(st, ctx).len();
+    if n == 0 {
+        return (230.0, 56.0);
+    }
+    (columns(n) as f32 * CELL + 24.0, (n.div_ceil(columns(n)) as f32 * CELL + 24.0).min(ctx.h - 90.0))
+}
+/// The popup with the icons that are not on the bar, each with a pin button.
+pub fn tray_panel(ui: &mut Ui) {
+    let n = super::bar::off_the_bar(ui.st, ui.ctx).len();
+    if n == 0 {
+        return ui.center(tr("All tray icons are on the bar"), ui.p.area(), 13.0, 400, ui.c.dim);
+    }
+    ui.out.body = Some((ui.p.area().inset(12.0, 12.0), n.div_ceil(columns(n)) as f32 * CELL));
+}
+pub fn tray_body(ui: &mut Ui) {
+    let icons = super::bar::off_the_bar(ui.st, ui.ctx);
+    let (cols, mut a) = (columns(icons.len()), ui.p.area());
+    for row in icons.chunks(cols) {
+        for (i, r) in row.iter().zip(a.cut_top(CELL).columns(cols, 0.0)) {
+            let q = r.center(38.0, 38.0);
+            tray_icon(ui, *i, q);
+            tray_pin(ui, *i, q);
+        }
+    }
+}
+
 fn tray_label(st: &State, i: usize) -> String {
     let tip = &st.tray[i].tip;
     if tip.is_empty() {
@@ -179,7 +219,7 @@ fn small_height(st: &State) -> f32 {
 
 /// The icons in the background, and the last row.
 fn foot_height(st: &State) -> f32 {
-    match tray(st).len().div_ceil(TRAY_COLS) {
+    match listed(st).len().div_ceil(TRAY_COLS) {
         0 => 36.0,
         rows => 28.0 + rows as f32 * 42.0 + 8.0 + 36.0,
     }
@@ -454,7 +494,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     } else {
         small_tiles(ui, area);
     }
-    let icons = tray(st);
+    let icons = listed(st);
     if !icons.is_empty() {
         let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
         let label = tr("Pin icons");

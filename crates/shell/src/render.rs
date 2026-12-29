@@ -202,7 +202,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.quick.percent = true;
             What::Quick(Quick::Main)
         }
-        "tray-quick" | "tray-pins" | "tray-bar" => {
+        "tray-quick" | "tray-pins" | "tray-bar" | "tray-arrow" => {
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", "Explorer"),
                 (r"C:\Windows\System32\notepad.exe", "Notepad"),
@@ -233,6 +233,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     return Some(vec![]);
                 }
                 "tray-quick" => What::Quick(Quick::Main),
+                "tray-arrow" => {
+                    st.cfg.bar.hide_tray_in(smooth_core::config::HiddenTray::Popup);
+                    What::Widget(Island::Tray)
+                }
                 _ => What::Quick(Quick::Tray),
             }
         }
@@ -280,6 +284,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
+        "menu-hidden-tray" => What::Menu(Menu::HiddenTray),
         "menu-screens" => What::Menu(Menu::Screens),
         "menu-power" => What::Menu(Menu::Power),
         "menu-bar" => What::Menu(Menu::Bar),

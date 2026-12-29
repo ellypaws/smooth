@@ -71,6 +71,8 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// Where the tray icons that are not on the bar can be.
+    HiddenTray,
     /// The screens to change the settings for.
     Screens,
     /// The ways to show the date.
@@ -549,6 +551,13 @@ impl Display {
             }
         };
         all.iter().map(display).collect()
+    }
+}
+
+impl What {
+    /// Whether this panel lists the background tray icons.
+    pub fn has_tray(&self) -> bool {
+        matches!(self, What::Quick(Quick::Main) | What::Widget(Island::Tray))
     }
 }
 

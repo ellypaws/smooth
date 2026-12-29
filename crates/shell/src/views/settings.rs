@@ -266,6 +266,15 @@ macro_rules! picks {
     };
 }
 
+pub const HIDDEN_TRAY: [HiddenTray; 3] = [HiddenTray::Quick, HiddenTray::Popup, HiddenTray::Both];
+pub fn hidden_tray(p: HiddenTray) -> &'static str {
+    match p {
+        HiddenTray::Quick => tr("Quick settings"),
+        HiddenTray::Popup => tr("Popup"),
+        HiddenTray::Both => tr("Both"),
+    }
+}
+
 /// A way to show the date is called what it looks like today.
 pub fn date_name(st: &State, d: DateShows) -> String {
     if d == DateShows::Off {
@@ -449,7 +458,7 @@ fn islands(l: &mut List) {
             return;
         }
         l.section(tr("On the bar of this screen"));
-        for i in cfg.bar.islands().filter(|i| *i != Island::Pill && (*i != Island::Tray || !cfg.bar.tray_pins.is_empty())) {
+        for i in cfg.bar.islands().filter(|i| *i != Island::Pill && (*i != Island::Tray || !cfg.bar.tray_pins.is_empty() || cfg.bar.tray_popup())) {
             let (on, key) = (cfg.bar.is_on(i, &key), key.clone());
             let act = Act::Set(Rc::new(move |c: &mut Config| {
                 c.bar.on_screen(&key, |s| {
@@ -481,7 +490,7 @@ fn islands(l: &mut List) {
             })
             .collect();
         match i {
-            Island::Tray if cfg.bar.tray_pins.is_empty() => {}
+            Island::Tray if cfg.bar.tray_pins.is_empty() && !cfg.bar.tray_popup() => {}
             _ => {
                 let sub = l.room(i);
                 l.pick(island_name(i), sub, &places)
@@ -492,6 +501,8 @@ fn islands(l: &mut List) {
         }
     }
     l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+    let widest = HIDDEN_TRAY.iter().map(|p| l.ui.p.measure(hidden_tray(*p), 13.0, 600)).fold(0.0, f32::max);
+    l.select(tr("Hidden tray icons"), "", hidden_tray(cfg.bar.hidden_tray), widest, Menu::HiddenTray);
     l.section(island_name(Island::Status));
     let symbol = |l: &mut List, name: &str, s: Symbol| {
         let on = cfg.status.shows(s);
