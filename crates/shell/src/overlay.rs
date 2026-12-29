@@ -965,10 +965,13 @@ impl Overlay {
         let slots = views::bar::tray_slots(self.ctx);
         if others.iter().map(|pin| count(pin)).sum::<usize>() + dragged > slots {
             let mut used = 0;
-            let last = others.iter().take_while(|pin| {
-                used += count(pin);
-                used + dragged < slots
-            }).count();
+            let last = others
+                .iter()
+                .take_while(|pin| {
+                    used += count(pin);
+                    used + dragged < slots
+                })
+                .count();
             to = to.min(last);
         }
         TrayDrop::Before(others.get(to).map(|k| (*k).clone()))
